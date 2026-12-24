@@ -154,6 +154,12 @@ function offsetLngLatRight(
   return [lon + dLon, lat + dLat];
 }
 
+const FOLLOW_MIN_ZOOM = 12.5;
+const FOLLOW_MAX_ZOOM = 18.5;
+function clampFollowZoom(z: number): number {
+  return Math.max(FOLLOW_MIN_ZOOM, Math.min(FOLLOW_MAX_ZOOM, z));
+}
+
 function lerpAngle(current: number, target: number, alpha: number): number {
   let diff = ((target - current + 540) % 360) - 180;
   return (current + diff * alpha + 360) % 360;
@@ -222,6 +228,39 @@ function getSolidCarMaterials(lineCode: LineCode): SolidCarMaterials {
  * Every tier occupies a strictly disjoint Z band (zero overlapping faces = zero Z-fighting,
  * pure MeshBasicMaterial = never turns black on any GPU or shared WebGL context!).
  */
+/** Trains ride on the rail surface (meters above ground). */
+const TRAIN_RAIL_ALT_M = 0.15;
+
+let shadowMat: THREE.MeshBasicMaterial | null = null;
+function trainShadowMaterial(): THREE.MeshBasicMaterial {
+  if (shadowMat) return shadowMat;
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = (x + 0.5) / size * 2 - 1;
+      const ny = (y + 0.5) / size * 2 - 1;
+      // Rounded-rectangle falloff
+      const d = Math.pow(Math.abs(nx), 4) + Math.pow(Math.abs(ny), 6);
+      const a = Math.max(0, Math.min(1, (1 - d) * 2.2));
+      const i = (y * size + x) * 4;
+      data[i] = 8;
+      data[i + 1] = 12;
+      data[i + 2] = 20;
+      data[i + 3] = Math.round(a * 150);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.needsUpdate = true;
+  shadowMat = new THREE.MeshBasicMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  return shadowMat;
+}
+
 function makeCar(
   lineCode: LineCode,
   kind: "front" | "middle" | "rear" | "single",
@@ -230,6 +269,19 @@ function makeCar(
   const mats = getSolidCarMaterials(lineCode);
   const L = CAR_LEN;
   const W = CAR_W;
+
+  // Ground contact shadow: soft dark pad hugging the rails so the car reads as planted on the track
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(W * 1.35, L * 1.04),
+    trainShadowMaterial(),
+  );
+  shadow.position.z = 0.06;
+  car.add(shadow);
+
+  // Undercarriage / bogie band (z: 0.0 -> 0.32) connecting body to rails
+  const skirt = new THREE.Mesh(new THREE.BoxGeometry(W * 0.86, L * 0.96, 0.32), mats.coupler);
+  skirt.position.z = 0.16;
+  car.add(skirt);
 
   // Tier 1 (z: 0.30 -> 1.65): Vivid line-colored lower body
   const lower = new THREE.Mesh(new THREE.BoxGeometry(W, L, 1.35), mats.lower);
@@ -370,6 +422,10 @@ export default function MetroApp() {
     id: null,
   });
   const [followAngle, setFollowAngle] = useState<"side" | "chase" | "top">("side");
+  // User-controlled zoom while following a train (wheel / pinch / zoom buttons never break follow)
+  const followZoomRef = useRef<number | null>(null);
+  const followKeyRef = useRef<string | null>(null);
+  const followAngleAppliedRef = useRef<number>(0);
   const followAngleRef = useRef<"side" | "chase" | "top">("side");
   useEffect(() => {
     followAngleRef.current = followAngle;
@@ -1214,6 +1270,7 @@ export default function MetroApp() {
         attributionControl: false,
       });
       mapRef.current = map;
+      (window as unknown as { __metroMap?: MapLibreMap }).__metroMap = map;
       map.addControl(
         new maplibregl.AttributionControl({ compact: true }),
         "bottom-right",
@@ -1230,7 +1287,18 @@ export default function MetroApp() {
         setTick((n) => n + 1);
       });
 
-      map.on("zoom", () => setZoom(map.getZoom()));
+      map.on("zoom", (ev) => {
+        setZoom(map.getZoom());
+        // User-driven zoom while following: remember it so follow ticks keep it.
+        if (rideRef.current && (ev as { originalEvent?: unknown }).originalEvent) {
+          followZoomRef.current = clampFollowZoom(map.getZoom());
+        }
+      });
+      map.on("zoomend", () => {
+        if (rideRef.current && followZoomRef.current !== null) {
+          followZoomRef.current = clampFollowZoom(map.getZoom());
+        }
+      });
       map.on("pitch", () => setIs3D(map.getPitch() > 10));
       map.on("dragstart", (ev) => {
         if (ev.originalEvent && rideRef.current) setRideAlong(false);
@@ -1289,7 +1357,7 @@ export default function MetroApp() {
                 ? train.bearing
                 : 0;
             const targetPitch = angleMode === "side" ? 64 : angleMode === "chase" ? 60 : 14;
-            const targetZoom = angleMode === "side" ? 15.9 : angleMode === "chase" ? 15.6 : 15.0;
+            const initialZoom = angleMode === "side" ? 16.2 : angleMode === "chase" ? 16.2 : 15.2;
             // Subtle forward lead (~30m) in side/chase mode so the train glides cleanly through frame
             const leadM = angleMode === "top" ? 0 : 28;
             const rad = (train.bearing * Math.PI) / 180;
@@ -1297,29 +1365,45 @@ export default function MetroApp() {
             const targetLon = train.lon + (Math.sin(rad) * leadM) / (111320 * Math.cos((train.lat * Math.PI) / 180));
 
             const alpha = 1 - Math.exp(-dt * 4.2);
-            if (cam.id !== train.id) {
+            const m = mapRef.current;
+            // Starting to follow, switching train, or tapping Side/Chase/Top -> comfortable initial zoom.
+            const followKey = train.id + ":" + angleMode + ":" + followAngleAppliedRef.current;
+            const freshFollow = followKeyRef.current !== followKey || followZoomRef.current === null;
+            if (freshFollow) {
+              followKeyRef.current = followKey;
+              followZoomRef.current = initialZoom;
+            }
+            if (cam.id !== train.id || freshFollow) {
               cam.lon = targetLon;
               cam.lat = targetLat;
               cam.bearing = targetBearing;
               cam.pitch = targetPitch;
-              cam.zoom = Math.max(mapRef.current.getZoom(), targetZoom);
               cam.id = train.id;
             } else {
               cam.lon += (targetLon - cam.lon) * alpha;
               cam.lat += (targetLat - cam.lat) * alpha;
               cam.bearing = lerpAngle(cam.bearing, targetBearing, alpha);
               cam.pitch += (targetPitch - cam.pitch) * alpha;
-              cam.zoom += (targetZoom - cam.zoom) * alpha;
             }
-            mapRef.current.jumpTo({
-              center: [cam.lon, cam.lat],
-              bearing: cam.bearing,
-              pitch: cam.pitch,
-              zoom: cam.zoom,
-            });
+            // Never interrupt an in-progress user zoom (wheel/pinch/buttons); jumpTo() would call stop().
+            if (m.isZooming() && !freshFollow) {
+              followZoomRef.current = clampFollowZoom(m.getZoom());
+            } else {
+              const opts: { center: [number, number]; bearing: number; pitch: number; zoom?: number } = {
+                center: [cam.lon, cam.lat],
+                bearing: cam.bearing,
+                pitch: cam.pitch,
+              };
+              // Keep whatever zoom the user chose; only apply it when it differs (e.g. fresh follow / clamp).
+              const wantZoom = followZoomRef.current ?? initialZoom;
+              if (Math.abs(m.getZoom() - wantZoom) > 0.001) opts.zoom = wantZoom;
+              m.jumpTo(opts);
+            }
           }
         } else {
           rideCamRef.current.id = null;
+          followKeyRef.current = null;
+          followZoomRef.current = null;
         }
         uiClock += dt;
         if (uiClock > 0.12) {
@@ -2294,8 +2378,8 @@ export default function MetroApp() {
       const cum = getCum(line);
       const total = cum[cum.length - 1] || line.length_m;
       const spacing = (CAR_LEN + CAR_GAP) * factor;
-      const zoomLift = Math.max(0, Math.min(1, (15.0 - z) / 4.5));
-      const altM = 11.5 + zoomLift * 18.0 + LINE_ORDER.indexOf(train.line) * 1.2;
+      // Sit the railcars directly on the rails (tiny lift avoids z-fighting with the ground).
+      const altM = TRAIN_RAIL_ALT_M;
 
       for (let i = 0; i < cars.length; i++) {
         const car = cars[i];
@@ -3582,6 +3666,7 @@ export default function MetroApp() {
                       className={"follow-angle-btn" + (followAngle === ang && rideAlong ? " active" : "")}
                       onClick={() => {
                         setFollowAngle(ang);
+                        followAngleAppliedRef.current += 1;
                         if (!rideAlong) setRideAlong(true);
                       }}
                     >
