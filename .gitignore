@@ -1,0 +1,19 @@
+node_modules
+.next
+out
+.env
+.env.*
+*.log
+.DS_Store
+tsconfig.tsbuildinfo
+
+__pycache__/
+*.pyc
+
+# OpenNext / Cloudflare build output & local verification screenshots
+.open-next
+.wrangler
+verify/
+deploy-*.png
+local-*.png
+verify-*.png

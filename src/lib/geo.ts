@@ -1,0 +1,173 @@
+export function haversine(
+  a: [number, number] | number[],
+  b: [number, number] | number[],
+): number {
+  const lon1 = a[0];
+  const lat1 = a[1];
+  const lon2 = b[0];
+  const lat2 = b[1];
+  const r = 6371000;
+  const p1 = (lat1 * Math.PI) / 180;
+  const p2 = (lat2 * Math.PI) / 180;
+  const dphi = ((lat2 - lat1) * Math.PI) / 180;
+  const dl = ((lon2 - lon1) * Math.PI) / 180;
+  const h =
+    Math.sin(dphi / 2) ** 2 +
+    Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * r * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+export function bearing(a: [number, number], b: [number, number]): number {
+  const lat1 = (a[1] * Math.PI) / 180;
+  const lat2 = (b[1] * Math.PI) / 180;
+  const dl = ((b[0] - a[0]) * Math.PI) / 180;
+  const y = Math.sin(dl) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dl);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+export interface PathSample {
+  lon: number;
+  lat: number;
+  bearing: number;
+}
+
+export function samplePath(
+  path: [number, number][],
+  cum: number[],
+  dist: number,
+): PathSample {
+  const total = cum[cum.length - 1] || 0;
+  const d = Math.max(0, Math.min(total, dist));
+  let lo = 0;
+  let hi = cum.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cum[mid] < d) lo = mid + 1;
+    else hi = mid;
+  }
+  const i = Math.max(1, lo);
+  const span = cum[i] - cum[i - 1] || 1;
+  const t = (d - cum[i - 1]) / span;
+  const a = path[i - 1];
+  const b = path[i];
+  return {
+    lon: a[0] + (b[0] - a[0]) * t,
+    lat: a[1] + (b[1] - a[1]) * t,
+    bearing: bearing(a, b),
+  };
+}
+
+export function cumulative(path: [number, number][]): number[] {
+  const out = [0];
+  for (let i = 1; i < path.length; i++) {
+    out.push(out[i - 1] + haversine(path[i - 1], path[i]));
+  }
+  return out;
+}
+
+export function nearestDistOnPath(
+  path: [number, number][],
+  cum: number[],
+  lon: number,
+  lat: number,
+): { dist: number; meters: number } {
+  let best = 0;
+  let bestD = Infinity;
+  // Coarse scan is enough: paths are densified to ~28 m.
+  for (let i = 0; i < path.length; i++) {
+    const d = haversine([lon, lat], path[i]);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return { dist: cum[best], meters: bestD };
+}
+
+export function formatDistance(meters: number): string {
+  const feet = meters * 3.28084;
+  if (feet < 1000) return `${Math.max(10, Math.round(feet / 10) * 10)} ft`;
+  const miles = meters / 1609.344;
+  return `${miles < 10 ? miles.toFixed(1) : Math.round(miles)} mi`;
+}
+
+export function easternNow(): Date {
+  return new Date(
+    new Date().toLocaleString("en-US", { timeZone: "America/New_York" }),
+  );
+}
+
+export function formatEasternClock(date = new Date()): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}
+
+/**
+ * The WMATA shapes contain short out-and-back spikes (the track jumps ~10-40 m sideways and
+ * comes straight back). A car sampled on a spike sits off the drawn track and can be rotated
+ * sideways across it. Remove those spikes while keeping the point count, so station marks and
+ * path indexes stay valid. Each spike and its shoulders are replaced by points interpolated
+ * along the chord between the clean points on either side.
+ */
+export function despikePath(path: [number, number][]): [number, number][] {
+  const lat0 = path.length ? path[Math.floor(path.length / 2)][1] : 38.9;
+  const mx = 111320 * Math.cos((lat0 * Math.PI) / 180);
+  const my = 110540;
+  const pts = path.map((p) => [p[0] * mx, p[1] * my]);
+  const n = pts.length;
+  const cosAt = (i: number) => {
+    const a = pts[i - 1];
+    const b = pts[i];
+    const c = pts[i + 1];
+    const v1x = b[0] - a[0];
+    const v1y = b[1] - a[1];
+    const v2x = c[0] - b[0];
+    const v2y = c[1] - b[1];
+    const n1 = Math.hypot(v1x, v1y);
+    const n2 = Math.hypot(v2x, v2y);
+    if (n1 < 0.5 || n2 < 0.5) return -1;
+    return (v1x * v2x + v1y * v2y) / (n1 * n2);
+  };
+  for (let iter = 0; iter < 6; iter++) {
+    const bad = new Array<boolean>(n).fill(false);
+    let any = false;
+    for (let i = 1; i < n - 1; i++) {
+      if (cosAt(i) < -0.25) {
+        bad[i] = true;
+        any = true;
+      }
+    }
+    if (!any) break;
+    // Include the shoulders: spike entry/exit points turn sharply but not always backwards.
+    const wide = bad.slice();
+    for (let i = 1; i < n - 1; i++) {
+      if (bad[i]) {
+        if (i - 1 > 0) wide[i - 1] = true;
+        if (i + 1 < n - 1) wide[i + 1] = true;
+      }
+    }
+    let i = 1;
+    while (i < n - 1) {
+      if (!wide[i]) {
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j < n - 1 && wide[j]) j++;
+      const a = pts[i - 1];
+      const b = pts[j];
+      for (let k = i; k < j; k++) {
+        const t = (k - (i - 1)) / (j - (i - 1));
+        pts[k] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      }
+      i = j;
+    }
+  }
+  return pts.map((p) => [p[0] / mx, p[1] / my] as [number, number]);
+}

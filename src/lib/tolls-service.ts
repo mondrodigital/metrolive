@@ -1,0 +1,974 @@
+import { getCloudflareContext } from "@opennextjs/cloudflare";
+import {
+  CORRIDOR_GEOMETRY,
+  GANTRIES_66_OUT,
+  INTERCHANGES_66_IN,
+  OD_395_PAIRS,
+  OD_495_PAIRS,
+  OD_95_PAIRS,
+  type CorridorId,
+  type Od495Pair,
+} from "./toll-corridors";
+
+export type CorridorStatus = "tolling" | "free-off-peak" | "closed" | "unavailable";
+export type ReversibleDir = "NB" | "SB" | "REVERSING";
+
+export interface TollSegment {
+  id: string;
+  entryLabel: string;
+  exitLabel: string;
+  price: number | null;
+  status: CorridorStatus;
+  entryLat: number;
+  entryLng: number;
+  exitLat: number;
+  exitLng: number;
+  odCode?: string;
+}
+
+export interface CorridorDirectionData {
+  code: "EB" | "WB" | "NB" | "SB";
+  label: string;
+  status: CorridorStatus;
+  statusNote: string;
+  headlinePrice: number | null;
+  headlineRoute: string;
+  minPrice: number | null;
+  maxPrice: number | null;
+  segments: TollSegment[];
+}
+
+export interface TollPill {
+  id: string;
+  corridorId: CorridorId;
+  corridorTag: string;
+  directionGroup: "eb-nb" | "wb-sb";
+  label: string;
+  price: number | null;
+  status: CorridorStatus;
+  lon: number;
+  lat: number;
+}
+
+export interface CorridorLive {
+  id: CorridorId;
+  name: string;
+  shortName: string;
+  operator: string;
+  sourceUrl: string;
+  status: CorridorStatus;
+  statusNote: string;
+  reversibleDir?: ReversibleDir;
+  updatedAt: string | null;
+  coordinates: [number, number][];
+  ebOrNb: CorridorDirectionData;
+  wbOrSb: CorridorDirectionData;
+}
+
+export interface TollHistoryPoint {
+  ts: number;
+  i66OutEB: number | null;
+  i66OutWB: number | null;
+  i66InEB: number | null;
+  i66InWB: number | null;
+  i495NB: number | null;
+  i495SB: number | null;
+  i395Price: number | null;
+  i95Price: number | null;
+  revDir: ReversibleDir;
+}
+
+export interface TollsPayload {
+  updatedAt: string;
+  updatedAtET: string;
+  etClock: string;
+  corridors: CorridorLive[];
+  pills: TollPill[];
+  reversibleStatus: {
+    direction: ReversibleDir;
+    label: string;
+    shortLabel: string;
+  };
+  history: TollHistoryPoint[];
+  historySource: "cloudflare-kv" | "memory";
+  raw?: {
+    i495ByOd: Record<string, { price: number; status: string; time: string; road?: string; direction?: string }>;
+    i66OutByGantry: Record<number, { rate: number; end: string }>;
+    i66InActiveDir: "EB" | "WB" | null;
+    i66InRates: Record<string, number>;
+    reversibleDir: ReversibleDir;
+  };
+}
+
+let cachedTolls: { at: number; payload: TollsPayload } | null = null;
+let memHistory: TollHistoryPoint[] = [];
+const CACHE_TTL_MS = 30_000;
+const HISTORY_INTERVAL_MS = 5 * 60 * 1000;
+const HISTORY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const KV_HISTORY_KEY = "history:24h";
+
+interface KVLike {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+}
+
+async function getTollHistoryKV(): Promise<KVLike | null> {
+  try {
+    const ctx = await getCloudflareContext({ async: true });
+    const env = ctx?.env as Record<string, unknown> | undefined;
+    const kv = env?.TOLL_HISTORY_KV as KVLike | undefined;
+    if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
+      return kv;
+    }
+  } catch {
+    // Local dev or non-CF runtime
+  }
+  return null;
+}
+
+async function readAndRecordHistory(point: TollHistoryPoint): Promise<{
+  history: TollHistoryPoint[];
+  source: "cloudflare-kv" | "memory";
+}> {
+  const cutoff = point.ts - HISTORY_MAX_AGE_MS;
+  const kv = await getTollHistoryKV();
+  if (kv) {
+    try {
+      const raw = await kv.get(KV_HISTORY_KEY);
+      let list: TollHistoryPoint[] = [];
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          list = parsed.filter((p) => p && typeof p.ts === "number" && p.ts >= cutoff);
+        }
+      }
+      const last = list[list.length - 1];
+      if (!last || point.ts - last.ts >= HISTORY_INTERVAL_MS) {
+        list.push(point);
+        if (list.length > 288) list = list.slice(list.length - 288);
+        await kv.put(KV_HISTORY_KEY, JSON.stringify(list));
+      }
+      memHistory = list;
+      return { history: list, source: "cloudflare-kv" };
+    } catch {
+      // fall through to memory
+    }
+  }
+  memHistory = memHistory.filter((p) => p.ts >= cutoff);
+  const last = memHistory[memHistory.length - 1];
+  if (!last || point.ts - last.ts >= HISTORY_INTERVAL_MS) {
+    memHistory.push(point);
+    if (memHistory.length > 288) memHistory = memHistory.slice(memHistory.length - 288);
+  }
+  return { history: memHistory, source: "memory" };
+}
+
+export async function getTollHistoryOnly(): Promise<{ history: TollHistoryPoint[]; source: "cloudflare-kv" | "memory" }> {
+  const kv = await getTollHistoryKV();
+  const cutoff = Date.now() - HISTORY_MAX_AGE_MS;
+  if (kv) {
+    try {
+      const raw = await kv.get(KV_HISTORY_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const list = parsed.filter((p) => p && typeof p.ts === "number" && p.ts >= cutoff);
+          if (list.length > 0) return { history: list, source: "cloudflare-kv" };
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return { history: memHistory.filter((p) => p.ts >= cutoff), source: "memory" };
+}
+
+function getEasternParts(now = new Date()) {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
+  const weekday = parts.weekday || "Mon";
+  const isWeekday = !["Sat", "Sun"].includes(weekday);
+  const hour = Number(parts.hour || 0) % 24;
+  const minute = Number(parts.minute || 0);
+  const mins = hour * 60 + minute;
+  const datePicked = `${parts.month}/${parts.day}/${parts.year}`;
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  const ampm = hour >= 12 ? "PM" : "AM";
+  const timePicked = `${String(h12).padStart(2, "0")}:${String(minute).padStart(2, "0")} ${ampm}`;
+  const etClock = `${h12}:${String(minute).padStart(2, "0")} ${ampm} ET`;
+  return { weekday, isWeekday, hour, minute, mins, datePicked, timePicked, etClock };
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6500): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal, cache: "no-store" });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 1. Transurban Express Lanes: I-495, I-395, and I-95 (single live fetch) */
+async function fetchTransurbanAll(): Promise<{
+  i495: CorridorLive;
+  i395: CorridorLive;
+  i95: CorridorLive;
+  pills: TollPill[];
+  byOd: Record<string, { price: number; status: string; time: string; road?: string; direction?: string }>;
+  reversibleDir: ReversibleDir;
+}> {
+  const byOd: Record<string, { price: number; status: string; time: string; road?: string; direction?: string }> = {};
+  let updatedAt: string | null = null;
+  let ok = false;
+  let revNbOpen = 0;
+  let revSbOpen = 0;
+
+  try {
+    const res = await fetchWithTimeout("https://www.expresslanes.com/maps-api/infra-price-confirmed-all", {
+      headers: { Accept: "application/json", "User-Agent": "MetroLiveDC/2.0" },
+    });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        error?: string;
+        response?: Array<{ od: string; price: string; road: string; time: string; direction: string; status: string }>;
+      };
+      if (json && Array.isArray(json.response)) {
+        ok = true;
+        for (const row of json.response) {
+          const p = parseFloat(row.price);
+          if (!Number.isFinite(p)) continue;
+          const st = String(row.status || "open").toLowerCase();
+          byOd[row.od] = { price: p, status: st, time: row.time || "", road: row.road, direction: row.direction };
+          if (!updatedAt && row.time) updatedAt = row.time;
+          if ((row.road === "395" || row.road === "95") && st === "open") {
+            if (row.direction === "N") revNbOpen++;
+            else if (row.direction === "S") revSbOpen++;
+          }
+        }
+      }
+    }
+  } catch {
+    ok = false;
+  }
+
+  const reversibleDir: ReversibleDir =
+    revNbOpen > 0 && revSbOpen === 0
+      ? "NB"
+      : revSbOpen > 0 && revNbOpen === 0
+      ? "SB"
+      : revNbOpen > revSbOpen
+      ? "NB"
+      : revSbOpen > revNbOpen
+      ? "SB"
+      : "REVERSING";
+
+  const buildPairsDir = (
+    prefix: string,
+    pairsAll: Od495Pair[],
+    dir: "N" | "S",
+    dirLabel: string,
+    headlineMatcher: (s: TollSegment) => boolean,
+    isReversible: boolean
+  ): CorridorDirectionData => {
+    const pairs = pairsAll.filter((p) => p.dir === dir);
+    const segments: TollSegment[] = [];
+    for (const pair of pairs) {
+      const odCode = pair.ods[0];
+      const hit = odCode ? byOd[odCode] : undefined;
+      const isClosed = hit?.status === "closed";
+      segments.push({
+        id: `${prefix}-${pair.entryId}-${pair.exitId}`,
+        entryLabel: pair.entryLabel,
+        exitLabel: pair.exitLabel,
+        price: ok && hit && !isClosed ? hit.price : null,
+        status: !ok ? "unavailable" : isClosed ? "closed" : hit ? "tolling" : "unavailable",
+        entryLat: pair.entryLat,
+        entryLng: pair.entryLng,
+        exitLat: pair.exitLat,
+        exitLng: pair.exitLng,
+        odCode,
+      });
+    }
+    const openSegs = segments.filter((s) => s.status === "tolling" && s.price !== null);
+    const validPrices = openSegs.map((s) => s.price as number);
+    const headlineSeg = openSegs.find(headlineMatcher) || openSegs[Math.floor(openSegs.length / 2)] || segments[0];
+    const dirStatus: CorridorStatus = !ok ? "unavailable" : validPrices.length > 0 ? "tolling" : "closed";
+    const oppNote =
+      reversibleDir === "NB"
+        ? "Closed · NB Open → DC"
+        : reversibleDir === "SB"
+        ? "Closed · SB Open → South"
+        : "Reversing direction";
+
+    return {
+      code: dir === "N" ? "NB" : "SB",
+      label: dirLabel,
+      status: dirStatus,
+      statusNote:
+        dirStatus === "unavailable"
+          ? "Transurban feed unavailable"
+          : dirStatus === "closed"
+          ? oppNote
+          : isReversible
+          ? `Reversible ${dir === "N" ? "NB" : "SB"} Open (live)`
+          : "24/7 dynamic tolling (live)",
+      headlinePrice: dirStatus === "tolling" ? (headlineSeg?.price ?? (validPrices.length ? Math.max(...validPrices) : null)) : null,
+      headlineRoute: headlineSeg ? `${shortRamp(headlineSeg.entryLabel)} → ${shortRamp(headlineSeg.exitLabel)}` : prefix,
+      minPrice: validPrices.length ? Math.min(...validPrices) : null,
+      maxPrice: validPrices.length ? Math.max(...validPrices) : null,
+      segments,
+    };
+  };
+
+  // I-495
+  const nb495 = buildPairsDir(
+    "495",
+    OD_495_PAIRS,
+    "N",
+    "Northbound (Springfield → Tysons)",
+    (s) => s.entryLabel.includes("Interstate 66") && (s.exitLabel.includes("George Wash") || s.exitLabel.includes("Route 7")),
+    false
+  );
+  const sb495 = buildPairsDir(
+    "495",
+    OD_495_PAIRS,
+    "S",
+    "Southbound (Tysons → Springfield)",
+    (s) => (s.entryLabel.includes("Georg") || s.entryLabel.includes("Route 7")) && s.exitLabel.includes("Interstate 66"),
+    false
+  );
+
+  const findSeg = (dir: CorridorDirectionData, entrySub: string, exitSub: string) =>
+    dir.segments.find((s) => s.entryLabel.includes(entrySub) && s.exitLabel.includes(exitSub));
+
+  const nbTysons = findSeg(nb495, "Interstate 66", "Route 7");
+  const nbSpring66 = findSeg(nb495, "Braddock", "Interstate 66") || findSeg(nb495, "Van Dorn", "Interstate 66");
+  const sbTysons66 = findSeg(sb495, "Route 7", "Interstate 66") || findSeg(sb495, "Georg", "Interstate 66");
+  const sb66Spring = findSeg(sb495, "Interstate 66", "Braddock") || findSeg(sb495, "Interstate 66", "Van Dorn");
+
+  // I-395 (reversible)
+  const nb395 = buildPairsDir(
+    "395",
+    OD_395_PAIRS,
+    "N",
+    "Northbound (Edsall → Pentagon / DC)",
+    (s) => s.entryLabel.includes("Edsall") || s.entryLabel.includes("Shirlington"),
+    true
+  );
+  const sb395 = buildPairsDir(
+    "395",
+    OD_395_PAIRS,
+    "S",
+    "Southbound (DC / Pentagon → Edsall)",
+    (s) => s.entryLabel.includes("Washington") && (s.exitLabel.includes("Edsall") || s.exitLabel.includes("Seminary")),
+    true
+  );
+
+  // I-95 (reversible)
+  const nb95 = buildPairsDir(
+    "95",
+    OD_95_PAIRS,
+    "N",
+    "Northbound (Stafford → Springfield)",
+    (s) => s.entryLabel.includes("Garrisonville") || s.entryLabel.includes("Dumfries") || s.entryLabel.includes("Dale"),
+    true
+  );
+  const sb95 = buildPairsDir(
+    "95",
+    OD_95_PAIRS,
+    "S",
+    "Southbound (Springfield → Stafford)",
+    (s) => (s.entryLabel.includes("Edsall") || s.entryLabel.includes("495")) && (s.exitLabel.includes("Dale") || s.exitLabel.includes("Opitz") || s.exitLabel.includes("Garrisonville")),
+    true
+  );
+
+  const pills: TollPill[] = [
+    {
+      id: "pill-495-nb-tysons",
+      corridorId: "i495",
+      corridorTag: "495 NB",
+      directionGroup: "eb-nb",
+      label: "I-66 → Tysons",
+      price: nbTysons?.price ?? nb495.headlinePrice,
+      status: nb495.status,
+      lon: -77.223,
+      lat: 38.918,
+    },
+    {
+      id: "pill-495-nb-south",
+      corridorId: "i495",
+      corridorTag: "495 NB",
+      directionGroup: "eb-nb",
+      label: "Springfield → I-66",
+      price: nbSpring66?.price ?? nb495.minPrice,
+      status: nb495.status,
+      lon: -77.225,
+      lat: 38.828,
+    },
+    {
+      id: "pill-495-sb-tysons",
+      corridorId: "i495",
+      corridorTag: "495 SB",
+      directionGroup: "wb-sb",
+      label: "Tysons → I-66",
+      price: sbTysons66?.price ?? sb495.headlinePrice,
+      status: sb495.status,
+      lon: -77.223,
+      lat: 38.918,
+    },
+    {
+      id: "pill-495-sb-south",
+      corridorId: "i495",
+      corridorTag: "495 SB",
+      directionGroup: "wb-sb",
+      label: "I-66 → Springfield",
+      price: sb66Spring?.price ?? sb495.minPrice,
+      status: sb495.status,
+      lon: -77.225,
+      lat: 38.828,
+    },
+    {
+      id: "pill-395-nb",
+      corridorId: "i395",
+      corridorTag: "395 NB",
+      directionGroup: "eb-nb",
+      label: nb395.status === "tolling" ? "Edsall → DC" : "Closed (SB Open)",
+      price: nb395.headlinePrice,
+      status: nb395.status,
+      lon: -77.092,
+      lat: 38.838,
+    },
+    {
+      id: "pill-395-sb",
+      corridorId: "i395",
+      corridorTag: "395 SB",
+      directionGroup: "wb-sb",
+      label: sb395.status === "tolling" ? "DC → Edsall" : "Closed (NB Open)",
+      price: sb395.headlinePrice,
+      status: sb395.status,
+      lon: -77.092,
+      lat: 38.838,
+    },
+    {
+      id: "pill-95-nb",
+      corridorId: "i95",
+      corridorTag: "95 NB",
+      directionGroup: "eb-nb",
+      label: nb95.status === "tolling" ? "Dale City → 495" : "Closed (SB Open)",
+      price: nb95.headlinePrice,
+      status: nb95.status,
+      lon: -77.245,
+      lat: 38.698,
+    },
+    {
+      id: "pill-95-sb",
+      corridorId: "i95",
+      corridorTag: "95 SB",
+      directionGroup: "wb-sb",
+      label: sb95.status === "tolling" ? "495 → Dale City" : "Closed (NB Open)",
+      price: sb95.headlinePrice,
+      status: sb95.status,
+      lon: -77.245,
+      lat: 38.698,
+    },
+  ];
+
+  const revNote =
+    reversibleDir === "NB"
+      ? "NB Open → DC (Reversible)"
+      : reversibleDir === "SB"
+      ? "SB Open → South (Reversible)"
+      : "Reversing direction";
+
+  const i495: CorridorLive = {
+    id: "i495",
+    name: "I-495 Express Lanes",
+    shortName: "I-495",
+    operator: "Transurban",
+    sourceUrl: "https://www.expresslanes.com",
+    status: ok ? "tolling" : "unavailable",
+    statusNote: ok ? "24/7 live dynamic tolling" : "Upstream feed unavailable",
+    updatedAt,
+    coordinates: CORRIDOR_GEOMETRY.i495,
+    ebOrNb: nb495,
+    wbOrSb: sb495,
+  };
+
+  const i395: CorridorLive = {
+    id: "i395",
+    name: "I-395 Express Lanes",
+    shortName: "I-395",
+    operator: "Transurban",
+    sourceUrl: "https://www.expresslanes.com",
+    status: !ok ? "unavailable" : reversibleDir === "REVERSING" ? "closed" : "tolling",
+    statusNote: ok ? revNote : "Upstream feed unavailable",
+    reversibleDir,
+    updatedAt,
+    coordinates: CORRIDOR_GEOMETRY.i395,
+    ebOrNb: nb395,
+    wbOrSb: sb395,
+  };
+
+  const i95: CorridorLive = {
+    id: "i95",
+    name: "I-95 Express Lanes",
+    shortName: "I-95",
+    operator: "Transurban",
+    sourceUrl: "https://www.expresslanes.com",
+    status: !ok ? "unavailable" : reversibleDir === "REVERSING" ? "closed" : "tolling",
+    statusNote: ok ? revNote : "Upstream feed unavailable",
+    reversibleDir,
+    updatedAt,
+    coordinates: CORRIDOR_GEOMETRY.i95,
+    ebOrNb: nb95,
+    wbOrSb: sb95,
+  };
+
+  return { i495, i395, i95, pills, byOd, reversibleDir };
+}
+
+/** 2. I-66 Inside the Beltway (VDOT vai66tolls.com) */
+async function fetchI66Inside(): Promise<{
+  corridor: CorridorLive;
+  pills: TollPill[];
+  activeDir: "EB" | "WB" | null;
+  rates: Record<string, number>;
+}> {
+  const et = getEasternParts();
+  // Peak windows: Mon-Fri 5:30-9:30 AM EB, 3:00-7:00 PM WB
+  const isEbPeak = et.isWeekday && et.mins >= 5 * 60 + 30 && et.mins < 9 * 60 + 30;
+  const isWbPeak = et.isWeekday && et.mins >= 15 * 60 && et.mins < 19 * 60;
+  const activeDir: "EB" | "WB" | null = isEbPeak ? "EB" : isWbPeak ? "WB" : null;
+
+  const rates: Record<string, number> = {};
+  let fetchOk = true;
+
+  const queryPair = async (bId: number, eId: number, isEast: boolean): Promise<number | null> => {
+    const qs = new URLSearchParams({
+      handler: "TollCalcPartial",
+      bIntId: String(bId),
+      eIntId: String(eId),
+      datePicked: et.datePicked,
+      timePicked: et.timePicked,
+      rbEastVal: String(isEast),
+      isCurrent: "true",
+    });
+    const res = await fetchWithTimeout(`https://vai66tolls.com/Index?${qs.toString()}`, {
+      headers: { Accept: "application/json, text/plain, */*", "User-Agent": "MetroLiveDC/1.0" },
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    const json = JSON.parse(text) as { decToll?: number };
+    return typeof json.decToll === "number" && Number.isFinite(json.decToll) ? json.decToll : null;
+  };
+
+  const ebPairs: Array<[number, number]> = [
+    [1, 4],  // I-495 -> Rt 7
+    [1, 12], // I-495 -> Ballston / Fairfax Dr
+    [1, 14], // I-495 -> Rosslyn
+    [1, 16], // I-495 -> Washington DC
+  ];
+  const wbPairs: Array<[number, number]> = [
+    [16, 12], // DC -> Ballston
+    [16, 11], // DC -> Wash Blvd
+    [16, 4],  // DC -> Rt 7 / I-495
+  ];
+
+  if (isEbPeak) {
+    try {
+      const results = await Promise.all(ebPairs.map(([b, e]) => queryPair(b, e, true).catch(() => null)));
+      ebPairs.forEach(([b, e], i) => {
+        if (results[i] !== null) rates[`EB-${b}-${e}`] = results[i]!;
+      });
+      if (results.every((r) => r === null)) fetchOk = false;
+    } catch {
+      fetchOk = false;
+    }
+  } else if (isWbPeak) {
+    try {
+      const results = await Promise.all(wbPairs.map(([b, e]) => queryPair(b, e, false).catch(() => null)));
+      wbPairs.forEach(([b, e], i) => {
+        if (results[i] !== null) rates[`WB-${b}-${e}`] = results[i]!;
+      });
+      if (results.every((r) => r === null)) fetchOk = false;
+    } catch {
+      fetchOk = false;
+    }
+  }
+
+  const buildSegs = (pairs: Array<[number, number]>, dir: "EB" | "WB", isPeak: boolean): TollSegment[] =>
+    pairs.map(([b, e]) => {
+      const bInfo = INTERCHANGES_66_IN[b];
+      const eInfo = INTERCHANGES_66_IN[e];
+      const price = !isPeak ? 0 : rates[`${dir}-${b}-${e}`] ?? null;
+      return {
+        id: `66in-${dir}-${b}-${e}`,
+        entryLabel: bInfo?.shortName || String(b),
+        exitLabel: eInfo?.shortName || String(e),
+        price,
+        status: !isPeak ? "free-off-peak" : price !== null ? "tolling" : "unavailable",
+        entryLat: bInfo?.lat ?? 38.885,
+        entryLng: bInfo?.lon ?? -77.22,
+        exitLat: eInfo?.lat ?? 38.893,
+        exitLng: eInfo?.lon ?? -77.055,
+      };
+    });
+
+  const ebSegs = buildSegs(ebPairs, "EB", isEbPeak);
+  const wbSegs = buildSegs(wbPairs, "WB", isWbPeak);
+  const ebPrices = ebSegs.map((s) => s.price).filter((p): p is number => p !== null);
+  const wbPrices = wbSegs.map((s) => s.price).filter((p): p is number => p !== null);
+
+  const ebDir: CorridorDirectionData = {
+    code: "EB",
+    label: "Eastbound (I-495 → DC)",
+    status: !isEbPeak ? "free-off-peak" : fetchOk && ebPrices.length ? "tolling" : "unavailable",
+    statusNote: isEbPeak
+      ? "Peak EB tolling (Mon–Fri 5:30–9:30 AM ET)"
+      : "Free off-peak (tolls Mon–Fri 5:30–9:30 AM ET)",
+    headlinePrice: !isEbPeak ? 0 : rates["EB-1-16"] ?? (ebPrices.length ? Math.max(...ebPrices) : null),
+    headlineRoute: "I-495 → DC",
+    minPrice: ebPrices.length ? Math.min(...ebPrices) : null,
+    maxPrice: ebPrices.length ? Math.max(...ebPrices) : null,
+    segments: ebSegs,
+  };
+
+  const wbDir: CorridorDirectionData = {
+    code: "WB",
+    label: "Westbound (DC → I-495)",
+    status: !isWbPeak ? "free-off-peak" : fetchOk && wbPrices.length ? "tolling" : "unavailable",
+    statusNote: isWbPeak
+      ? "Peak WB tolling (Mon–Fri 3:00–7:00 PM ET)"
+      : "Free off-peak (tolls Mon–Fri 3:00–7:00 PM ET)",
+    headlinePrice: !isWbPeak ? 0 : rates["WB-16-4"] ?? (wbPrices.length ? Math.max(...wbPrices) : null),
+    headlineRoute: "DC → I-495",
+    minPrice: wbPrices.length ? Math.min(...wbPrices) : null,
+    maxPrice: wbPrices.length ? Math.max(...wbPrices) : null,
+    segments: wbSegs,
+  };
+
+  const overallStatus: CorridorStatus =
+    isEbPeak || isWbPeak ? (fetchOk ? "tolling" : "unavailable") : "free-off-peak";
+  const overallNote = isEbPeak
+    ? "Peak EB tolling active (5:30–9:30 AM ET)"
+    : isWbPeak
+    ? "Peak WB tolling active (3:00–7:00 PM ET)"
+    : "Free (off-peak — tolls Mon–Fri 5:30–9:30 AM EB, 3–7 PM WB)";
+
+  const pills: TollPill[] = [
+    {
+      id: "pill-66in-eb",
+      corridorId: "i66-inside",
+      corridorTag: "I-66 In EB",
+      directionGroup: "eb-nb",
+      label: "I-495 → DC",
+      price: ebDir.headlinePrice,
+      status: ebDir.status,
+      lon: -77.125,
+      lat: 38.884,
+    },
+    {
+      id: "pill-66in-wb",
+      corridorId: "i66-inside",
+      corridorTag: "I-66 In WB",
+      directionGroup: "wb-sb",
+      label: "DC → I-495",
+      price: wbDir.headlinePrice,
+      status: wbDir.status,
+      lon: -77.125,
+      lat: 38.884,
+    },
+  ];
+
+  return {
+    corridor: {
+      id: "i66-inside",
+      name: "I-66 Inside the Beltway",
+      shortName: "I-66 Inside",
+      operator: "VDOT",
+      sourceUrl: "https://vai66tolls.com",
+      status: overallStatus,
+      statusNote: overallNote,
+      updatedAt: et.etClock,
+      coordinates: CORRIDOR_GEOMETRY["i66-inside"],
+      ebOrNb: ebDir,
+      wbOrSb: wbDir,
+    },
+    pills,
+    activeDir,
+    rates,
+  };
+}
+
+/** 3. I-66 Outside the Beltway (66 Express Mobility Partners) */
+async function fetchI66Outside(): Promise<{
+  corridor: CorridorLive;
+  pills: TollPill[];
+  byGantry: Record<number, { rate: number; end: string }>;
+}> {
+  const byGantry: Record<number, { rate: number; end: string }> = {};
+  let ok = false;
+  let updatedAt: string | null = null;
+
+  try {
+    const body = new URLSearchParams({
+      action: "api_call",
+      "data[starting_gantry_id]": "401",
+      "data[ending_gantry_id]": "411",
+      "data[middle_ending_gantry_id]": "",
+      "data[first_ending_gantry_id]": "",
+      "data[xvWr]": "1",
+      "data[response]": "",
+    });
+    const res = await fetchWithTimeout("https://ride66express.com/wp-content/themes/i66/theme-ajax.php", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+        Origin: "https://ride66express.com",
+        Referer: "https://ride66express.com/plan-your-trip/",
+        "User-Agent":
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      },
+      body: body.toString(),
+    });
+    if (res.ok) {
+      const json = (await res.json()) as {
+        success?: boolean;
+        data?: {
+          date?: string;
+          curl_response?: {
+            rates?: Array<{
+              rateEndDate?: string;
+              gantry?: { gantryId?: number; vehicleClasses?: Array<{ rateAmountTag?: number }> };
+            }>;
+          };
+        };
+      };
+      const rates = json?.data?.curl_response?.rates || [];
+      if (json?.success && rates.length > 0) {
+        ok = true;
+        updatedAt = json.data?.date || null;
+        for (const r of rates) {
+          const gid = r?.gantry?.gantryId;
+          const amt = r?.gantry?.vehicleClasses?.[0]?.rateAmountTag;
+          const end = r?.rateEndDate || "";
+          if (gid == null || typeof amt !== "number") continue;
+          if (!byGantry[gid] || end > byGantry[gid].end) {
+            byGantry[gid] = { rate: amt, end };
+          }
+        }
+      }
+    }
+  } catch {
+    ok = false;
+  }
+
+  const buildDir = (dir: "E" | "W"): CorridorDirectionData => {
+    const gantries = GANTRIES_66_OUT.filter((g) => g.dir === dir);
+    const segments: TollSegment[] = gantries.map((g) => {
+      const hit = byGantry[g.id];
+      return {
+        id: `66out-${g.id}`,
+        entryLabel: g.shortLabel,
+        exitLabel: dir === "E" ? "I-495" : "Gainesville",
+        price: ok && hit ? hit.rate : null,
+        status: !ok ? "unavailable" : hit ? "tolling" : "unavailable",
+        entryLat: g.lat,
+        entryLng: g.lon,
+        exitLat: dir === "E" ? 38.8855 : 38.7955,
+        exitLng: dir === "E" ? -77.2215 : -77.614,
+      };
+    });
+    const valid = segments.map((s) => s.price).filter((p): p is number => p !== null);
+    const headline = dir === "E" ? byGantry[401]?.rate ?? null : byGantry[417]?.rate ?? null;
+    return {
+      code: dir === "E" ? "EB" : "WB",
+      label: dir === "E" ? "Eastbound (Gainesville → I-495)" : "Westbound (I-495 → Gainesville)",
+      status: !ok ? "unavailable" : valid.length ? "tolling" : "unavailable",
+      statusNote: ok ? "24/7 dynamic gantry tolling (live)" : "66 Express feed unavailable",
+      headlinePrice: headline ?? (valid.length ? Math.max(...valid) : null),
+      headlineRoute: dir === "E" ? "Gainesville → I-495" : "I-495 → Gainesville",
+      minPrice: valid.length ? Math.min(...valid) : null,
+      maxPrice: valid.length ? Math.max(...valid) : null,
+      segments,
+    };
+  };
+
+  const eb = buildDir("E");
+  const wb = buildDir("W");
+
+  const pills: TollPill[] = [
+    {
+      id: "pill-66out-eb-fairfax",
+      corridorId: "i66-outside",
+      corridorTag: "66 Out EB",
+      directionGroup: "eb-nb",
+      label: "US-50 / Fairfax → 495",
+      price: byGantry[410]?.rate ?? eb.minPrice,
+      status: eb.status,
+      lon: -77.355,
+      lat: 38.867,
+    },
+    {
+      id: "pill-66out-eb-west",
+      corridorId: "i66-outside",
+      corridorTag: "66 Out EB",
+      directionGroup: "eb-nb",
+      label: "Gainesville → 495",
+      price: byGantry[401]?.rate ?? eb.headlinePrice,
+      status: eb.status,
+      lon: -77.52,
+      lat: 38.812,
+    },
+    {
+      id: "pill-66out-wb-fairfax",
+      corridorId: "i66-outside",
+      corridorTag: "66 Out WB",
+      directionGroup: "wb-sb",
+      label: "I-495 → Fairfax",
+      price: byGantry[418]?.rate ?? wb.minPrice,
+      status: wb.status,
+      lon: -77.31,
+      lat: 38.867,
+    },
+    {
+      id: "pill-66out-wb-west",
+      corridorId: "i66-outside",
+      corridorTag: "66 Out WB",
+      directionGroup: "wb-sb",
+      label: "I-495 → Gainesville",
+      price: byGantry[417]?.rate ?? wb.headlinePrice,
+      status: wb.status,
+      lon: -77.52,
+      lat: 38.812,
+    },
+  ];
+
+  return {
+    corridor: {
+      id: "i66-outside",
+      name: "I-66 Outside the Beltway",
+      shortName: "I-66 Outside",
+      operator: "66 Express",
+      sourceUrl: "https://ride66express.com",
+      status: ok ? "tolling" : "unavailable",
+      statusNote: ok ? "24/7 live dynamic gantry tolling" : "Upstream feed unavailable",
+      updatedAt,
+      coordinates: CORRIDOR_GEOMETRY["i66-outside"],
+      ebOrNb: eb,
+      wbOrSb: wb,
+    },
+    pills,
+    byGantry,
+  };
+}
+
+function shortRamp(label: string): string {
+  return label
+    .replace("495 Express Lanes End/", "")
+    .replace("495 Express Lanes Start/", "")
+    .replace("George Wash. Mem. Pkwy.", "GW Pkwy")
+    .replace("Georg Wash. Mem. Pkwy.", "GW Pkwy")
+    .replace("Interstate 66", "I-66")
+    .replace("Route 7 (Leesburg Pike)", "Rt 7 / Tysons")
+    .replace("Jones Branch Drive/Route 123", "Rt 123")
+    .replace("I-495/I-95 Near Van Dorn Street", "Springfield")
+    .replace("I-495 Near Braddock Road", "Braddock Rd")
+    .replace("I-395 Near Edsall Road", "Edsall Rd")
+    .replace("Old Keene Mill Road/Route 644", "Old Keene Mill")
+    .replace("Lee Highway (Route 29)", "Rt 29");
+}
+
+export async function getLiveTolls(includeRaw = false): Promise<TollsPayload> {
+  if (cachedTolls && Date.now() - cachedTolls.at < CACHE_TTL_MS) {
+    if (includeRaw) return cachedTolls.payload;
+    const { raw: _raw, ...pub } = cachedTolls.payload;
+    return pub;
+  }
+
+  const [r66Out, r66In, transurban] = await Promise.all([
+    fetchI66Outside(),
+    fetchI66Inside(),
+    fetchTransurbanAll(),
+  ]);
+  const now = new Date();
+  const et = getEasternParts(now);
+
+  const active395Price =
+    transurban.reversibleDir === "NB"
+      ? transurban.i395.ebOrNb.headlinePrice
+      : transurban.reversibleDir === "SB"
+      ? transurban.i395.wbOrSb.headlinePrice
+      : null;
+  const active95Price =
+    transurban.reversibleDir === "NB"
+      ? transurban.i95.ebOrNb.headlinePrice
+      : transurban.reversibleDir === "SB"
+      ? transurban.i95.wbOrSb.headlinePrice
+      : null;
+
+  const snap: TollHistoryPoint = {
+    ts: now.getTime(),
+    i66OutEB: r66Out.corridor.ebOrNb.headlinePrice,
+    i66OutWB: r66Out.corridor.wbOrSb.headlinePrice,
+    i66InEB: r66In.corridor.ebOrNb.headlinePrice,
+    i66InWB: r66In.corridor.wbOrSb.headlinePrice,
+    i495NB: transurban.i495.ebOrNb.headlinePrice,
+    i495SB: transurban.i495.wbOrSb.headlinePrice,
+    i395Price: active395Price,
+    i95Price: active95Price,
+    revDir: transurban.reversibleDir,
+  };
+
+  const { history, source: historySource } = await readAndRecordHistory(snap);
+
+  const reversibleStatus = {
+    direction: transurban.reversibleDir,
+    label:
+      transurban.reversibleDir === "NB"
+        ? "I-95/395 · NB Open → DC"
+        : transurban.reversibleDir === "SB"
+        ? "I-95/395 · SB Open → South"
+        : "I-95/395 · Reversing",
+    shortLabel:
+      transurban.reversibleDir === "NB"
+        ? "NB Open ↑"
+        : transurban.reversibleDir === "SB"
+        ? "SB Open ↓"
+        : "Reversing",
+  };
+
+  const payload: TollsPayload = {
+    updatedAt: now.toISOString(),
+    updatedAtET: `${et.datePicked} ${et.etClock}`,
+    etClock: et.etClock,
+    corridors: [r66Out.corridor, r66In.corridor, transurban.i495, transurban.i395, transurban.i95],
+    pills: [...r66Out.pills, ...r66In.pills, ...transurban.pills],
+    reversibleStatus,
+    history,
+    historySource,
+    raw: {
+      i495ByOd: transurban.byOd,
+      i66OutByGantry: r66Out.byGantry,
+      i66InActiveDir: r66In.activeDir,
+      i66InRates: r66In.rates,
+      reversibleDir: transurban.reversibleDir,
+    },
+  };
+
+  cachedTolls = { at: Date.now(), payload };
+  if (includeRaw) return payload;
+  const { raw: _raw, ...pub } = payload;
+  return pub;
+}
