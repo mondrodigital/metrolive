@@ -26,6 +26,14 @@ import type { CorridorId } from "@/lib/toll-corridors";
 import type { TrafficCamera, TrafficIncident, TrafficPayload } from "@/lib/traffic-service";
 import type { CommutePayload } from "@/app/api/commute/route";
 import ComparePanel from "@/components/ComparePanel";
+import QuickGlanceStrip from "@/components/QuickGlanceStrip";
+import type { SelectedAddress } from "@/components/AddressPicker";
+import {
+  emptySavedPlaces,
+  loadSavedPlaces,
+  saveSavedPlaces,
+  type SavedPlacesStore,
+} from "@/lib/saved-places";
 import LiveCameraPlayer from "@/components/LiveCameraPlayer";
 import PinnedStationsCard from "@/components/PinnedStationsCard";
 import type { StationInfoPayload } from "@/app/api/station-info/route";
@@ -402,6 +410,11 @@ export default function MetroApp() {
   const [commuteError, setCommuteError] = useState<string | null>(null);
   const [fromInput, setFromInput] = useState("Fairfax, VA");
   const [toInput, setToInput] = useState("Downtown DC");
+  const [savedPlaces, setSavedPlaces] = useState<SavedPlacesStore>(emptySavedPlaces);
+  const [commuteReversed, setCommuteReversed] = useState(false);
+  const [pinnedOrigin, setPinnedOrigin] = useState<SelectedAddress | null>(null);
+  const [pinnedDest, setPinnedDest] = useState<SelectedAddress | null>(null);
+  const abMarkersRef = useRef<{ from?: maplibregl.Marker; to?: maplibregl.Marker }>({});
   const [dirGroup, setDirGroup] = useState<"eb-nb" | "wb-sb">("eb-nb");
   const [tollHistory, setTollHistory] = useState<Record<string, TollSnapshot[]>>({});
   const [trafficData, setTrafficData] = useState<TrafficPayload | null>(null);
@@ -839,6 +852,149 @@ export default function MetroApp() {
     }
   }
 
+  function handleUpdateSavedPlaces(next: SavedPlacesStore) {
+    setSavedPlaces(next);
+    saveSavedPlaces(next);
+  }
+
+  function panToPins(origin: SelectedAddress | null, dest: SelectedAddress | null) {
+    const map = mapRef.current;
+    if (!map) return;
+    const isDesktop = window.innerWidth > 680;
+    if (origin && dest) {
+      const minLon = Math.min(origin.lon, dest.lon);
+      const maxLon = Math.max(origin.lon, dest.lon);
+      const minLat = Math.min(origin.lat, dest.lat);
+      const maxLat = Math.max(origin.lat, dest.lat);
+      map.fitBounds(
+        [[minLon, minLat], [maxLon, maxLat]],
+        {
+          padding: isDesktop
+            ? { top: 115, bottom: 90, left: hudOpen ? 385 : 80, right: 80 }
+            : { top: 130, bottom: hudOpen ? Math.round(window.innerHeight * 0.56) : 95, left: 36, right: 36 },
+          pitch: 42,
+          maxZoom: 13.4,
+          duration: 850,
+        }
+      );
+    } else {
+      const pt = origin || dest;
+      if (pt) {
+        map.easeTo({
+          center: [pt.lon, pt.lat],
+          zoom: Math.max(map.getZoom(), 13.2),
+          pitch: 45,
+          duration: 750,
+          essential: true,
+        });
+      }
+    }
+  }
+
+  function handlePickOriginPin(addr: SelectedAddress) {
+    setPinnedOrigin(addr);
+    panToPins(addr, pinnedDest || (commuteData?.to ? { label: commuteData.to.label, lat: commuteData.to.lat, lon: commuteData.to.lon } : null));
+  }
+
+  function handlePickDestPin(addr: SelectedAddress) {
+    setPinnedDest(addr);
+    panToPins(pinnedOrigin || (commuteData?.from ? { label: commuteData.from.label, lat: commuteData.from.lat, lon: commuteData.from.lon } : null), addr);
+  }
+
+  function runSavedCommute(store: SavedPlacesStore, destId: string, reversed: boolean, fitMap: boolean) {
+    const dest = store.destinations.find((d) => d.id === destId) || store.destinations[0];
+    if (!store.home || !dest) return;
+    const fromPlace: SelectedAddress = reversed
+      ? { label: dest.label, lat: dest.lat, lon: dest.lon }
+      : { label: store.home.label, lat: store.home.lat, lon: store.home.lon };
+    const toPlace: SelectedAddress = reversed
+      ? { label: store.home.label, lat: store.home.lat, lon: store.home.lon }
+      : { label: dest.label, lat: dest.lat, lon: dest.lon };
+    setFromInput(fromPlace.label);
+    setToInput(toPlace.label);
+    setPinnedOrigin(fromPlace);
+    setPinnedDest(toPlace);
+    if (fitMap) {
+      panToPins(fromPlace, toPlace);
+    }
+    void fetchCommute(fromPlace.label, toPlace.label, {
+      fromLat: fromPlace.lat,
+      fromLon: fromPlace.lon,
+      toLat: toPlace.lat,
+      toLon: toPlace.lon,
+    });
+  }
+
+  function handleSelectSavedDest(destId: string) {
+    const next: SavedPlacesStore = { ...savedPlaces, activeDestId: destId };
+    handleUpdateSavedPlaces(next);
+    runSavedCommute(next, destId, commuteReversed, viewModeRef.current !== "metro");
+  }
+
+  function handleToggleQuickGlanceReverse() {
+    const nextRev = !commuteReversed;
+    setCommuteReversed(nextRev);
+    const activeId = savedPlaces.activeDestId || savedPlaces.destinations[0]?.id;
+    if (activeId) {
+      runSavedCommute(savedPlaces, activeId, nextRev, viewModeRef.current !== "metro");
+    }
+  }
+
+  // Load saved places on mount and auto-fetch the active saved commute silently (keeps 3D map untouched!)
+  useEffect(() => {
+    const loaded = loadSavedPlaces();
+    setSavedPlaces(loaded);
+    if (loaded.home && loaded.destinations.length > 0) {
+      const activeId = loaded.activeDestId || loaded.destinations[0].id;
+      runSavedCommute(loaded, activeId, false, false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sync exact A (Origin/Home) and B (Destination) markers on the 3D map
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    const showPins = viewMode === "compare" || viewMode === "tolls";
+    const fromPt = showPins
+      ? pinnedOrigin || (commuteData?.from ? { label: commuteData.from.label, lat: commuteData.from.lat, lon: commuteData.from.lon } : null)
+      : null;
+    const toPt = showPins
+      ? pinnedDest || (commuteData?.to ? { label: commuteData.to.label, lat: commuteData.to.lat, lon: commuteData.to.lon } : null)
+      : null;
+
+    const upsertMarker = (key: "from" | "to", pt: SelectedAddress | null) => {
+      const existing = abMarkersRef.current[key];
+      if (!pt) {
+        if (existing) {
+          existing.remove();
+          abMarkersRef.current[key] = undefined;
+        }
+        return;
+      }
+      const badgeLetter = key === "from" ? "A" : "B";
+      const shortTxt = pt.label.split(",")[0].slice(0, 24);
+      if (existing) {
+        existing.setLngLat([pt.lon, pt.lat]);
+        const lbl = existing.getElement().querySelector(".ab-pin-lbl");
+        if (lbl) lbl.textContent = shortTxt;
+        return;
+      }
+      const el = document.createElement("div");
+      el.className = "commute-ab-pin " + key;
+      el.innerHTML = `<span class="ab-pin-dot">${badgeLetter}</span><span class="ab-pin-lbl"></span>`;
+      const lbl = el.querySelector(".ab-pin-lbl");
+      if (lbl) lbl.textContent = shortTxt;
+      const m = new maplibregl.Marker({ element: el, anchor: "bottom" })
+        .setLngLat([pt.lon, pt.lat])
+        .addTo(map);
+      abMarkersRef.current[key] = m;
+    };
+
+    upsertMarker("from", fromPt);
+    upsertMarker("to", toPt);
+  }, [ready, viewMode, pinnedOrigin, pinnedDest, commuteData]);
+
   async function fetchTraffic() {
     try {
       const r = await fetch("/api/traffic", { cache: "no-store" });
@@ -888,7 +1044,12 @@ export default function MetroApp() {
     }
     fetchTolls();
     fetchTraffic();
-    fetchCommute(fromInput, toInput);
+    fetchCommute(fromInput, toInput, {
+      fromLat: pinnedOrigin?.lat,
+      fromLon: pinnedOrigin?.lon,
+      toLat: pinnedDest?.lat,
+      toLon: pinnedDest?.lon,
+    });
     const id = window.setInterval(() => {
       fetchTolls();
       fetchTraffic();
@@ -955,14 +1116,14 @@ export default function MetroApp() {
           geometry: { type: "LineString", coordinates: commuteData.routeCoords },
         });
       }
-      if (viewMode === "compare" && commuteData?.metro?.accessCoords?.length) {
+      if (viewMode === "compare" && commuteData?.metro?.metroPractical !== false && commuteData?.metro?.accessCoords?.length) {
         feats.push({
           type: "Feature",
           properties: { kind: "access" },
           geometry: { type: "LineString", coordinates: commuteData.metro.accessCoords },
         });
       }
-      if (viewMode === "compare" && commuteData?.metro?.egressCoords?.length) {
+      if (viewMode === "compare" && commuteData?.metro?.metroPractical !== false && commuteData?.metro?.egressCoords?.length) {
         feats.push({
           type: "Feature",
           properties: { kind: "egress" },
@@ -2848,6 +3009,22 @@ export default function MetroApp() {
         </div>
       </header>
 
+      {/* Compact Non-Intrusive Quick-Glance Commute Strip */}
+      <QuickGlanceStrip
+        savedPlaces={savedPlaces}
+        commute={commuteData}
+        commuteLoading={commuteLoading}
+        reversed={commuteReversed}
+        hudOpen={hudOpen}
+        onSelectDest={handleSelectSavedDest}
+        onToggleReverse={handleToggleQuickGlanceReverse}
+        onOpenCompare={() => {
+          setViewMode("compare");
+          setHudOpen(true);
+          setMobileCompact(false);
+        }}
+      />
+
       {/* Following Train Floating Pill */}
       {selected && rideAlong && (
         <div className="following-pill" role="status">
@@ -2932,15 +3109,29 @@ export default function MetroApp() {
             traffic={trafficData}
             fromInput={fromInput}
             toInput={toInput}
+            savedPlaces={savedPlaces}
+            onUpdateSavedPlaces={handleUpdateSavedPlaces}
+            onSelectSavedDest={handleSelectSavedDest}
             onFromChange={setFromInput}
             onToChange={setToInput}
+            onPickOriginPin={handlePickOriginPin}
+            onPickDestPin={handlePickDestPin}
             onSubmitRoute={(f, t, c) => fetchCommute(f, t, c)}
             onSwapRoute={() => {
               const nextF = toInput;
               const nextT = fromInput;
+              const prevO = pinnedOrigin;
+              const prevD = pinnedDest;
               setFromInput(nextF);
               setToInput(nextT);
-              fetchCommute(nextF, nextT);
+              setPinnedOrigin(prevD);
+              setPinnedDest(prevO);
+              fetchCommute(nextF, nextT, {
+                fromLat: prevD?.lat,
+                fromLon: prevD?.lon,
+                toLat: prevO?.lat,
+                toLon: prevO?.lon,
+              });
             }}
             onShareCommute={() =>
               copyShareLink({ mode: "compare", from: fromInput, to: toInput })

@@ -6,6 +6,14 @@ import type { TrafficIncident, TrafficPayload } from "@/lib/traffic-service";
 import IncidentSummaryCard from "./IncidentSummaryCard";
 import AddressPicker, { type SelectedAddress } from "./AddressPicker";
 import { LINE_META, type LineCode } from "@/lib/types";
+import {
+  getMapsGoUrl,
+  getTollStatusBadge,
+  PLACE_ICON_OPTIONS,
+  type PlaceIcon,
+  type SavedPlace,
+  type SavedPlacesStore,
+} from "@/lib/saved-places";
 
 const LINE_COLORS: Record<LineCode, string> = {
   RD: "#f03e4d",
@@ -15,9 +23,6 @@ const LINE_COLORS: Record<LineCode, string> = {
   YL: "#ffd426",
   GR: "#16c47f",
 };
-
-const STORAGE_HOME_KEY = "metro-live:saved-home-v1";
-const STORAGE_WORK_KEY = "metro-live:saved-work-v1";
 
 export interface RouteSubmitCoords {
   fromLat?: number;
@@ -33,8 +38,13 @@ interface ComparePanelProps {
   traffic: TrafficPayload | null;
   fromInput: string;
   toInput: string;
+  savedPlaces: SavedPlacesStore;
+  onUpdateSavedPlaces: (next: SavedPlacesStore) => void;
+  onSelectSavedDest: (destId: string) => void;
   onFromChange: (v: string) => void;
   onToChange: (v: string) => void;
+  onPickOriginPin?: (addr: SelectedAddress) => void;
+  onPickDestPin?: (addr: SelectedAddress) => void;
   onSubmitRoute: (from?: string, to?: string, coords?: RouteSubmitCoords) => void;
   onSwapRoute: () => void;
   onShareCommute: () => void;
@@ -48,8 +58,13 @@ export default function ComparePanel({
   traffic,
   fromInput,
   toInput,
+  savedPlaces,
+  onUpdateSavedPlaces,
+  onSelectSavedDest,
   onFromChange,
   onToChange,
+  onPickOriginPin,
+  onPickDestPin,
   onSubmitRoute,
   onSwapRoute,
   onShareCommute,
@@ -57,97 +72,289 @@ export default function ComparePanel({
 }: ComparePanelProps) {
   const [fromCoords, setFromCoords] = useState<{ lat: number; lon: number } | null>(null);
   const [toCoords, setToCoords] = useState<{ lat: number; lon: number } | null>(null);
-  const [savedHome, setSavedHome] = useState<SelectedAddress | null>(null);
-  const [savedWork, setSavedWork] = useState<SelectedAddress | null>(null);
+  const [showImpracticalMetro, setShowImpracticalMetro] = useState(false);
 
+  // Add / Edit Saved Place inline form state
+  const [editorMode, setEditorMode] = useState<null | "home" | "add-dest" | { editId: string }>(null);
+  const [draftName, setDraftName] = useState("");
+  const [draftIcon, setDraftIcon] = useState<PlaceIcon>("💼");
+  const [draftAddrText, setDraftAddrText] = useState("");
+  const [draftAddrCoords, setDraftAddrCoords] = useState<{ lat: number; lon: number } | null>(null);
+
+  // Reset impractical-Metro toggle whenever route destination changes
   useEffect(() => {
-    try {
-      const h = window.localStorage.getItem(STORAGE_HOME_KEY);
-      const w = window.localStorage.getItem(STORAGE_WORK_KEY);
-      if (h) setSavedHome(JSON.parse(h) as SelectedAddress);
-      if (w) setSavedWork(JSON.parse(w) as SelectedAddress);
-    } catch {
-      // ignore
-    }
-  }, []);
+    setShowImpracticalMetro(false);
+  }, [commute?.from?.label, commute?.to?.label]);
 
-  function saveSlot(slot: "home" | "work") {
-    const place =
-      slot === "home"
-        ? commute?.from || (fromCoords ? { label: fromInput, ...fromCoords } : null)
-        : commute?.to || (toCoords ? { label: toInput, ...toCoords } : null);
-    if (!place || !place.label) return;
-    const obj: SelectedAddress = { label: place.label, lat: place.lat, lon: place.lon };
-    try {
-      window.localStorage.setItem(slot === "home" ? STORAGE_HOME_KEY : STORAGE_WORK_KEY, JSON.stringify(obj));
-    } catch {
-      // ignore
-    }
-    if (slot === "home") setSavedHome(obj);
-    else setSavedWork(obj);
+  function openHomeEditor() {
+    setEditorMode("home");
+    setDraftAddrText(savedPlaces.home?.label || fromInput || "");
+    setDraftAddrCoords(
+      savedPlaces.home
+        ? { lat: savedPlaces.home.lat, lon: savedPlaces.home.lon }
+        : fromCoords || (commute?.from ? { lat: commute.from.lat, lon: commute.from.lon } : null)
+    );
   }
 
-  function applySaved(slot: "home" | "work") {
-    const item = slot === "home" ? savedHome : savedWork;
-    if (!item) return;
-    if (slot === "home") {
-      onFromChange(item.label);
-      setFromCoords({ lat: item.lat, lon: item.lon });
-      onSubmitRoute(item.label, toInput, {
-        fromLat: item.lat,
-        fromLon: item.lon,
-        toLat: toCoords?.lat,
-        toLon: toCoords?.lon,
-      });
-    } else {
-      onToChange(item.label);
-      setToCoords({ lat: item.lat, lon: item.lon });
-      onSubmitRoute(fromInput, item.label, {
-        fromLat: fromCoords?.lat,
-        fromLon: fromCoords?.lon,
-        toLat: item.lat,
-        toLon: item.lon,
-      });
+  function openAddDestEditor() {
+    setEditorMode("add-dest");
+    const hasWork = savedPlaces.destinations.some((d) => d.name.toLowerCase() === "work");
+    const hasGym = savedPlaces.destinations.some((d) => d.name.toLowerCase() === "gym");
+    setDraftName(!hasWork ? "Work" : !hasGym ? "Gym" : "");
+    setDraftIcon(!hasWork ? "💼" : !hasGym ? "🏋️" : "📍");
+    setDraftAddrText("");
+    setDraftAddrCoords(null);
+  }
+
+  function openEditDestEditor(dest: SavedPlace) {
+    setEditorMode({ editId: dest.id });
+    setDraftName(dest.name);
+    setDraftIcon(dest.icon);
+    setDraftAddrText(dest.label);
+    setDraftAddrCoords({ lat: dest.lat, lon: dest.lon });
+  }
+
+  async function resolveDraftCoords(): Promise<{ label: string; lat: number; lon: number } | null> {
+    const label = draftAddrText.trim();
+    if (!label) return null;
+    if (draftAddrCoords) {
+      return { label, lat: draftAddrCoords.lat, lon: draftAddrCoords.lon };
     }
+    try {
+      const r = await fetch(`/api/geocode?q=${encodeURIComponent(label)}`, { cache: "no-store" });
+      if (r.ok) {
+        const j = (await r.json()) as { results?: Array<{ label: string; lat: number; lon: number }> };
+        if (j.results?.[0]) {
+          return { label: j.results[0].label, lat: j.results[0].lat, lon: j.results[0].lon };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  async function handleSavePlaceForm(e: React.FormEvent) {
+    e.preventDefault();
+    const resolved = await resolveDraftCoords();
+    if (!resolved) return;
+
+    if (editorMode === "home") {
+      const next: SavedPlacesStore = {
+        ...savedPlaces,
+        home: resolved,
+      };
+      onUpdateSavedPlaces(next);
+      onFromChange(resolved.label);
+      setFromCoords({ lat: resolved.lat, lon: resolved.lon });
+      onPickOriginPin?.(resolved);
+      setEditorMode(null);
+      const activeDest =
+        next.destinations.find((d) => d.id === next.activeDestId) || next.destinations[0];
+      if (activeDest) {
+        onSubmitRoute(resolved.label, activeDest.label, {
+          fromLat: resolved.lat,
+          fromLon: resolved.lon,
+          toLat: activeDest.lat,
+          toLon: activeDest.lon,
+        });
+      }
+      return;
+    }
+
+    const cleanName = draftName.trim() || resolved.label.split(",")[0].slice(0, 16);
+    if (editorMode === "add-dest") {
+      const id = `place-${Date.now().toString(36)}`;
+      const newPlace: SavedPlace = {
+        id,
+        name: cleanName,
+        icon: draftIcon,
+        label: resolved.label,
+        lat: resolved.lat,
+        lon: resolved.lon,
+      };
+      const next: SavedPlacesStore = {
+        ...savedPlaces,
+        destinations: [...savedPlaces.destinations, newPlace],
+        activeDestId: id,
+      };
+      onUpdateSavedPlaces(next);
+      onPickDestPin?.(resolved);
+      setEditorMode(null);
+      if (next.home) {
+        onFromChange(next.home.label);
+        onToChange(newPlace.label);
+        onSubmitRoute(next.home.label, newPlace.label, {
+          fromLat: next.home.lat,
+          fromLon: next.home.lon,
+          toLat: newPlace.lat,
+          toLon: newPlace.lon,
+        });
+      }
+      return;
+    }
+
+    if (editorMode && typeof editorMode === "object") {
+      const updated = savedPlaces.destinations.map((d) =>
+        d.id === editorMode.editId
+          ? { ...d, name: cleanName, icon: draftIcon, label: resolved.label, lat: resolved.lat, lon: resolved.lon }
+          : d
+      );
+      onUpdateSavedPlaces({ ...savedPlaces, destinations: updated });
+      onPickDestPin?.(resolved);
+      setEditorMode(null);
+    }
+  }
+
+  function deleteDest(id: string) {
+    const remaining = savedPlaces.destinations.filter((d) => d.id !== id);
+    const nextActive =
+      savedPlaces.activeDestId === id ? remaining[0]?.id ?? null : savedPlaces.activeDestId;
+    onUpdateSavedPlaces({
+      ...savedPlaces,
+      destinations: remaining,
+      activeDestId: nextActive,
+    });
   }
 
   const ws = commute?.widgetSummary;
   const winnerKey = ws?.winner || "free-drive";
+  const metroPractical = commute?.metro?.metroPractical ?? ws?.metroPractical ?? true;
+  const tollBadge = getTollStatusBadge(commute?.express?.totalToll ?? null);
+  const goUrl = commute?.to
+    ? getMapsGoUrl(commute.to, winnerKey === "metro" ? "transit" : "drive")
+    : null;
 
   return (
     <div className="compare-panel">
-      {/* Saved Home / Work Quick Slots */}
-      <div className="saved-slots-row">
-        {savedHome ? (
-          <button type="button" className="saved-slot-chip" onClick={() => applySaved("home")} title={savedHome.label}>
-            🏠 Home: <strong>{savedHome.label.split(",")[0]}</strong>
-          </button>
-        ) : (
-          <button type="button" className="saved-slot-chip ghost" onClick={() => saveSlot("home")}>
-            + Save Home
-          </button>
+      {/* Multi-Destination Saved Places Manager */}
+      <div className="sp-section">
+        <div className="sp-header">
+          <span className="sp-title">SAVED PLACES</span>
+          <div className="sp-header-actions">
+            <button
+              type="button"
+              className="sp-mini-btn"
+              onClick={openHomeEditor}
+              title={savedPlaces.home ? `Edit Home: ${savedPlaces.home.label}` : "Set your exact Home address"}
+            >
+              🏠 {savedPlaces.home ? "Edit Home" : "+ Home"}
+            </button>
+            <button
+              type="button"
+              className="sp-mini-btn primary"
+              onClick={openAddDestEditor}
+              title="Add a saved destination (Work, Gym, DCA, etc.)"
+            >
+              + Add Place
+            </button>
+          </div>
+        </div>
+
+        {savedPlaces.home && (
+          <div className="sp-home-line" title={savedPlaces.home.label}>
+            <span className="sp-home-tag">🏠 Home</span>
+            <span className="sp-home-addr">{savedPlaces.home.label}</span>
+          </div>
         )}
-        {savedWork ? (
-          <button type="button" className="saved-slot-chip" onClick={() => applySaved("work")} title={savedWork.label}>
-            💼 Work: <strong>{savedWork.label.split(",")[0]}</strong>
-          </button>
-        ) : (
-          <button type="button" className="saved-slot-chip ghost" onClick={() => saveSlot("work")}>
-            + Save Dest
-          </button>
+
+        {savedPlaces.destinations.length > 0 && (
+          <div className="sp-chips">
+            {savedPlaces.destinations.map((dest) => {
+              const isActive = dest.id === savedPlaces.activeDestId;
+              return (
+                <div key={dest.id} className={"sp-chip-group" + (isActive ? " active" : "")}>
+                  <button
+                    type="button"
+                    className="sp-chip-main"
+                    onClick={() => onSelectSavedDest(dest.id)}
+                    title={`Compare commute to ${dest.label}`}
+                  >
+                    <span>{dest.icon}</span>
+                    <strong>{dest.name}</strong>
+                  </button>
+                  <button
+                    type="button"
+                    className="sp-chip-act"
+                    onClick={() => openEditDestEditor(dest)}
+                    title={`Edit ${dest.name}`}
+                    aria-label={`Edit ${dest.name}`}
+                  >
+                    ✎
+                  </button>
+                  <button
+                    type="button"
+                    className="sp-chip-act del"
+                    onClick={() => deleteDest(dest.id)}
+                    title={`Delete ${dest.name}`}
+                    aria-label={`Delete ${dest.name}`}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         )}
-        {(savedHome || savedWork) && commute && (
-          <button
-            type="button"
-            className="saved-slot-mini"
-            onClick={() => {
-              saveSlot("home");
-              saveSlot("work");
-            }}
-            title="Update saved Home & Work from current addresses"
-          >
-            Update
-          </button>
+
+        {editorMode && (
+          <form className="sp-editor" onSubmit={handleSavePlaceForm}>
+            <div className="sp-editor-title">
+              {editorMode === "home"
+                ? "Set Home Address"
+                : editorMode === "add-dest"
+                ? "Add Saved Destination"
+                : "Edit Destination"}
+            </div>
+            {editorMode !== "home" && (
+              <div className="sp-editor-row">
+                <div className="sp-icon-row">
+                  {PLACE_ICON_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.icon}
+                      type="button"
+                      className={"sp-icon-pick" + (draftIcon === opt.icon ? " active" : "")}
+                      onClick={() => setDraftIcon(opt.icon)}
+                      title={opt.label}
+                    >
+                      {opt.icon}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  className="sp-name-input"
+                  value={draftName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  placeholder="Label (Work, Gym, DCA…)"
+                  aria-label="Place name"
+                  maxLength={24}
+                />
+              </div>
+            )}
+            <AddressPicker
+              dotClass={editorMode === "home" ? "from" : "to"}
+              value={draftAddrText}
+              placeholder={editorMode === "home" ? "Exact home street address…" : "Exact street address or place…"}
+              ariaLabel={editorMode === "home" ? "Saved home address" : "Saved destination address"}
+              allowGps={editorMode === "home"}
+              onChange={(v) => {
+                setDraftAddrText(v);
+                setDraftAddrCoords(null);
+              }}
+              onSelect={(addr) => {
+                setDraftAddrText(addr.label);
+                setDraftAddrCoords({ lat: addr.lat, lon: addr.lon });
+              }}
+            />
+            <div className="sp-editor-actions">
+              <button type="button" className="sp-cancel-btn" onClick={() => setEditorMode(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="sp-save-btn">
+                Save Place
+              </button>
+            </div>
+          </form>
         )}
       </div>
 
@@ -169,7 +376,7 @@ export default function ComparePanel({
             <AddressPicker
               dotClass="from"
               value={fromInput}
-              placeholder="Exact home address or area…"
+              placeholder="Exact home address or place…"
               ariaLabel="Origin address"
               allowGps
               onChange={(v) => {
@@ -178,6 +385,7 @@ export default function ComparePanel({
               }}
               onSelect={(addr) => {
                 setFromCoords({ lat: addr.lat, lon: addr.lon });
+                onPickOriginPin?.(addr);
                 onSubmitRoute(addr.label, toInput, {
                   fromLat: addr.lat,
                   fromLon: addr.lon,
@@ -189,7 +397,7 @@ export default function ComparePanel({
             <AddressPicker
               dotClass="to"
               value={toInput}
-              placeholder="Exact destination address or Metro…"
+              placeholder="Exact destination, gym, or Metro…"
               ariaLabel="Destination address"
               onChange={(v) => {
                 onToChange(v);
@@ -197,6 +405,7 @@ export default function ComparePanel({
               }}
               onSelect={(addr) => {
                 setToCoords({ lat: addr.lat, lon: addr.lon });
+                onPickDestPin?.(addr);
                 onSubmitRoute(fromInput, addr.label, {
                   fromLat: fromCoords?.lat,
                   fromLon: fromCoords?.lon,
@@ -239,17 +448,39 @@ export default function ComparePanel({
           {/* Best Option Right Now Banner */}
           <div className={"winner-banner win-" + (winnerKey === "free-drive" ? "free" : winnerKey)}>
             <div className="winner-top">
-              <span className="winner-kicker">BEST OPTION RIGHT NOW</span>
-              <button
-                type="button"
-                className="share-mini-btn"
-                onClick={onShareCommute}
-                title="Copy shareable commute link"
-              >
-                Share
-              </button>
+              <span className="winner-kicker">
+                {metroPractical ? "BEST OPTION RIGHT NOW" : "BEST DRIVE OPTION"}
+              </span>
+              <div className="winner-top-actions">
+                {goUrl && (
+                  <a
+                    href={goUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="winner-go-btn"
+                    title="Launch turn-by-turn directions"
+                  >
+                    Go ↗
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="share-mini-btn"
+                  onClick={onShareCommute}
+                  title="Copy shareable commute link"
+                >
+                  Share
+                </button>
+              </div>
             </div>
-            <div className="winner-title">{ws.winnerLabel}</div>
+            <div className="winner-title">
+              {ws.winnerLabel}
+              {tollBadge && (
+                <span className={"qg-toll-badge inline tone-" + tollBadge.tone}>
+                  {tollBadge.label}
+                </span>
+              )}
+            </div>
             <div className="winner-reason">{ws.winnerReason}</div>
             <div className="winner-badges">
               <span className="w-pill">
@@ -261,7 +492,7 @@ export default function ComparePanel({
             </div>
           </div>
 
-          {/* 3-Way Door-to-Door Comparison Cards */}
+          {/* 3-Way (or Smart 2-Way Driving-Only) Door-to-Door Comparison Cards */}
           <div className="threeway-stack">
             {/* 1. Free Drive */}
             <div className={"tw-card" + (winnerKey === "free-drive" ? " is-winner" : "")}>
@@ -325,77 +556,91 @@ export default function ComparePanel({
               )}
             </div>
 
-            {/* 3. Door-to-Door Metro */}
-            <div className={"tw-card" + (winnerKey === "metro" ? " is-winner" : "")}>
-              <div className="tw-head">
-                <div className="tw-title-row">
-                  <span className="tw-badge metro">DOOR-TO-DOOR METRO</span>
-                  <span className="tw-sub">
-                    {commute.metro.originStation.name} → {commute.metro.destStation.name}
-                  </span>
+            {/* 3. Door-to-Door Metro (smartly collapsed when Metro isn't practical for suburban/driving trips) */}
+            {!metroPractical && !showImpracticalMetro ? (
+              <button
+                type="button"
+                className="metro-impractical-toggle"
+                onClick={() => setShowImpracticalMetro(true)}
+              >
+                <span>
+                  🚇 Metro not practical ({commute.metro.destWalkMiles} mi from{" "}
+                  {commute.metro.destStation.name})
+                </span>
+                <strong>Show anyway ▾</strong>
+              </button>
+            ) : (
+              <div className={"tw-card" + (winnerKey === "metro" ? " is-winner" : "")}>
+                <div className="tw-head">
+                  <div className="tw-title-row">
+                    <span className="tw-badge metro">DOOR-TO-DOOR METRO</span>
+                    <span className="tw-sub">
+                      {commute.metro.originStation.name} → {commute.metro.destStation.name}
+                    </span>
+                  </div>
+                  <div className="tw-metrics">
+                    <strong className="tw-time">{commute.metro.etaMin}m</strong>
+                    <span className="tw-cost">{"$" + commute.metro.totalCost.toFixed(2)}</span>
+                  </div>
                 </div>
-                <div className="tw-metrics">
-                  <strong className="tw-time">{commute.metro.etaMin}m</strong>
-                  <span className="tw-cost">{"$" + commute.metro.totalCost.toFixed(2)}</span>
-                </div>
-              </div>
 
-              <div className="tw-legs">
-                <div className="tw-leg-row">
-                  <span>
-                    {commute.metro.accessMode === "walk" ? "🚶 Walk" : "🚗 Drive & park"} to{" "}
-                    <strong>{commute.metro.originStation.name}</strong>
-                  </span>
-                  <strong>
-                    {commute.metro.accessMin}m · {commute.metro.originAccessMiles} mi
-                  </strong>
-                </div>
-                <div className="tw-leg-row">
-                  <span>
-                    🚇 Metro ride ({commute.metro.railMin}m) + wait ({commute.metro.waitMin}m)
-                  </span>
-                  <strong>
-                    {commute.metro.nextTrain ? (
-                      <span className="h2h-train-inline">
-                        <span
-                          className="metro-line-dot"
-                          style={{
-                            background: LINE_COLORS[commute.metro.nextTrain.line],
-                            color: LINE_META[commute.metro.nextTrain.line].text,
-                          }}
-                        >
-                          {commute.metro.nextTrain.line[0]}
+                <div className="tw-legs">
+                  <div className="tw-leg-row">
+                    <span>
+                      {commute.metro.accessMode === "walk" ? "🚶 Walk" : "🚗 Drive & park"} to{" "}
+                      <strong>{commute.metro.originStation.name}</strong>
+                    </span>
+                    <strong>
+                      {commute.metro.accessMin}m · {commute.metro.originAccessMiles} mi
+                    </strong>
+                  </div>
+                  <div className="tw-leg-row">
+                    <span>
+                      🚇 Metro ride ({commute.metro.railMin}m) + wait ({commute.metro.waitMin}m)
+                    </span>
+                    <strong>
+                      {commute.metro.nextTrain ? (
+                        <span className="h2h-train-inline">
+                          <span
+                            className="metro-line-dot"
+                            style={{
+                              background: LINE_COLORS[commute.metro.nextTrain.line],
+                              color: LINE_META[commute.metro.nextTrain.line].text,
+                            }}
+                          >
+                            {commute.metro.nextTrain.line[0]}
+                          </span>
+                          {commute.metro.nextTrain.minutes === 0
+                            ? "Now"
+                            : commute.metro.nextTrain.minutes !== null
+                            ? `${commute.metro.nextTrain.minutes}m`
+                            : "Live"}
                         </span>
-                        {commute.metro.nextTrain.minutes === 0
-                          ? "Now"
-                          : commute.metro.nextTrain.minutes !== null
-                          ? `${commute.metro.nextTrain.minutes}m`
-                          : "Live"}
-                      </span>
-                    ) : (
-                      `~${commute.metro.waitMin}m`
-                    )}
-                  </strong>
+                      ) : (
+                        `~${commute.metro.waitMin}m`
+                      )}
+                    </strong>
+                  </div>
+                  <div className="tw-leg-row">
+                    <span>
+                      🚶 Walk from <strong>{commute.metro.destStation.name}</strong>
+                    </span>
+                    <strong>
+                      {commute.metro.egressMin}m · {commute.metro.destWalkMiles} mi
+                    </strong>
+                  </div>
                 </div>
-                <div className="tw-leg-row">
-                  <span>
-                    🚶 Walk from <strong>{commute.metro.destStation.name}</strong>
-                  </span>
-                  <strong>
-                    {commute.metro.egressMin}m · {commute.metro.destWalkMiles} mi
-                  </strong>
-                </div>
-              </div>
 
-              <div className="tw-foot">
-                <span>
-                  {commute.metro.isPeak ? "Peak" : "Off-peak"} fare {"$" + commute.metro.fare.toFixed(2)}
-                </span>
-                <span>
-                  Parking {commute.metro.parkingFee > 0 ? `$${commute.metro.parkingFee.toFixed(2)}` : "$0"}
-                </span>
+                <div className="tw-foot">
+                  <span>
+                    {commute.metro.isPeak ? "Peak" : "Off-peak"} fare {"$" + commute.metro.fare.toFixed(2)}
+                  </span>
+                  <span>
+                    Parking {commute.metro.parkingFee > 0 ? `$${commute.metro.parkingFee.toFixed(2)}` : "$0"}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </>
       )}

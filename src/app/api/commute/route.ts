@@ -75,6 +75,7 @@ export interface CommutePayload {
     etaMin: number;
     railMin: number;
     waitMin: number;
+    metroPractical: boolean;
     driveParkingNote: string;
     nextTrain: {
       line: LineCode;
@@ -99,6 +100,7 @@ export interface CommutePayload {
     metroAccessMiles: number;
     metroWalkDestMin: number;
     metroWalkDestMiles: number;
+    metroPractical: boolean;
     nextTrainMin: number | null;
     originStation: string;
     destStation: string;
@@ -127,31 +129,47 @@ async function resolvePlace(query: string, latParam?: string | null, lonParam?: 
   const clean = query.trim().toLowerCase();
   if (!clean) return null;
 
-  const exact = PRESET_PLACES.find(
-    (p) =>
-      p.id === clean ||
-      p.label.toLowerCase() === clean ||
-      p.shortLabel.toLowerCase() === clean ||
-      p.label.toLowerCase().includes(clean) ||
-      clean.includes(p.shortLabel.toLowerCase())
-  );
-  if (exact) return { label: exact.label, lat: exact.lat, lon: exact.lon };
+  // Only match preset places on exact id/label/shortLabel so street addresses & POIs are always geocoded accurately
+  const looksLikeStreet = /^\d+\s+/.test(clean);
+  if (!looksLikeStreet) {
+    const exact = PRESET_PLACES.find(
+      (p) =>
+        p.id === clean ||
+        p.label.toLowerCase() === clean ||
+        p.shortLabel.toLowerCase() === clean
+    );
+    if (exact) return { label: exact.label, lat: exact.lat, lon: exact.lon };
+  }
 
-  try {
-    const q = clean.includes("va") || clean.includes("dc") || clean.includes("md") ? query : `${query}, Northern Virginia`;
-    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&viewbox=-77.78,39.18,-76.82,38.62&bounded=1&q=${encodeURIComponent(q)}`;
-    const res = await fetchWithTimeout(url, {
-      headers: { "User-Agent": "MetroLiveDC/1.0 (https://metro-live.mondro.workers.dev)" },
-    });
-    if (res.ok) {
-      const rows = (await res.json()) as Array<{ display_name?: string; lat?: string; lon?: string }>;
-      if (rows?.[0]?.lat && rows?.[0]?.lon) {
-        const shortName = (rows[0].display_name || query).split(",").slice(0, 2).join(",").trim();
-        return { label: shortName, lat: Number(rows[0].lat), lon: Number(rows[0].lon) };
-      }
+  const nomUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=us&limit=1&viewbox=-77.90,39.32,-76.70,38.48&bounded=1&q=${encodeURIComponent(query)}`;
+  const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&bbox=-77.90,38.48,-76.70,39.32&lat=38.88&lon=-77.22&limit=1`;
+
+  const [nomRes, photonRes] = await Promise.allSettled([
+    fetchWithTimeout(nomUrl, {
+      headers: { "User-Agent": "MetroLiveDC/7.0 (https://metro-live.mondro.workers.dev)" },
+    }, 4000).then((r) => (r.ok ? r.json() : null)),
+    fetchWithTimeout(photonUrl, {
+      headers: { Accept: "application/json", "User-Agent": "MetroLiveDC/7.0" },
+    }, 3800).then((r) => (r.ok ? r.json() : null)),
+  ]);
+
+  if (nomRes.status === "fulfilled" && Array.isArray(nomRes.value) && nomRes.value[0]?.lat && nomRes.value[0]?.lon) {
+    const row = nomRes.value[0] as { display_name?: string; lat: string; lon: string };
+    const shortName = (row.display_name || query).split(",").slice(0, 3).join(",").trim();
+    return { label: shortName, lat: Number(row.lat), lon: Number(row.lon) };
+  }
+  if (photonRes.status === "fulfilled" && photonRes.value?.features?.[0]?.geometry?.coordinates) {
+    const f = photonRes.value.features[0] as {
+      geometry: { coordinates: [number, number] };
+      properties?: { name?: string; housenumber?: string; street?: string; city?: string; state?: string };
+    };
+    const [lon, lat] = f.geometry.coordinates;
+    const p = f.properties || {};
+    const street = [p.housenumber, p.street].filter(Boolean).join(" ").trim();
+    const label = [p.name || street || query, p.city, p.state].filter(Boolean).join(", ");
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      return { label, lat, lon };
     }
-  } catch {
-    // fallback below
   }
   return null;
 }
@@ -731,12 +749,23 @@ export async function GET(request: Request) {
     ? "Arlington garage ~$12–18/day"
     : "Destination parking varies";
 
+  // Smart suburban / driving-only detection: hide Metro from verdict when destination is far from rail
+  const sameStation = origSt.station.code === destSt.station.code;
+  const metroPractical =
+    !sameStation &&
+    egressLeg.miles <= 2.0 &&
+    !(egressLeg.miles > 1.2 && metroTotalMin > freeEtaMin * 2);
+
   // Compute 3-way door-to-door winner (Free Drive vs Express Lanes vs Door-to-Door Metro)
   let winner: "free-drive" | "express" | "metro" = "free-drive";
   let winnerLabel = "Free Drive";
   let winnerReason = `${freeEtaMin} min door-to-door · $0 toll`;
   const hasActiveToll = totalToll !== null && totalToll > 0 && timeSavedMin >= 4;
-  if (metroTotalMin <= freeEtaMin + 5 && (hasActiveToll ? totalCost < (totalToll ?? 0) + 4 : true)) {
+  if (
+    metroPractical &&
+    metroTotalMin <= freeEtaMin + 5 &&
+    (hasActiveToll ? totalCost < (totalToll ?? 0) + 4 : true)
+  ) {
     winner = "metro";
     winnerLabel = "Door-to-Door Metro";
     winnerReason = `${metroTotalMin} min total · ${totalCost.toFixed(2)} (${origSt.station.name} → ${destSt.station.name})`;
@@ -804,6 +833,7 @@ export async function GET(request: Request) {
       etaMin: metroTotalMin,
       railMin,
       waitMin,
+      metroPractical,
       driveParkingNote,
       nextTrain,
     },
@@ -823,6 +853,7 @@ export async function GET(request: Request) {
       metroAccessMiles: accessMilesRounded,
       metroWalkDestMin: egressMin,
       metroWalkDestMiles: egressMilesRounded,
+      metroPractical,
       nextTrainMin: nextTrain?.minutes ?? null,
       originStation: origSt.station.name,
       destStation: destSt.station.name,

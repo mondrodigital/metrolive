@@ -34,17 +34,18 @@ export default function AddressPicker({
   const [loading, setLoading] = useState(false);
   const [gpsLoading, setGpsLoading] = useState(false);
   const [results, setResults] = useState<GeocodeResult[]>([]);
+  const [activeIdx, setActiveIdx] = useState<number>(0);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const reqIdRef = useRef(0);
 
   useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
+    const onDocDown = (e: Event) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
     };
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
+    document.addEventListener("pointerdown", onDocDown);
+    return () => document.removeEventListener("pointerdown", onDocDown);
   }, []);
 
   useEffect(() => {
@@ -59,15 +60,22 @@ export default function AddressPicker({
         const json = (await res.json()) as { results?: GeocodeResult[] };
         if (reqIdRef.current === myId) {
           setResults(json.results || []);
+          setActiveIdx(0);
         }
       } catch {
         // keep previous results
       } finally {
         if (reqIdRef.current === myId) setLoading(false);
       }
-    }, q.length < 2 ? 40 : 230);
+    }, q.length < 2 ? 40 : 220);
     return () => window.clearTimeout(timer);
   }, [value, open]);
+
+  function commitSelection(item: GeocodeResult) {
+    onChange(item.label);
+    onSelect({ label: item.label, lat: item.lat, lon: item.lon });
+    setOpen(false);
+  }
 
   function handleUseGps() {
     if (!navigator.geolocation) return;
@@ -98,6 +106,22 @@ export default function AddressPicker({
     );
   }
 
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (!open || results.length === 0) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIdx((i) => (i + 1) % results.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIdx((i) => (i - 1 + results.length) % results.length);
+    } else if (e.key === "Enter" && results[activeIdx]) {
+      e.preventDefault();
+      commitSelection(results[activeIdx]);
+    } else if (e.key === "Escape") {
+      setOpen(false);
+    }
+  }
+
   return (
     <div className="addr-picker-wrap" ref={wrapRef}>
       <div className="tolls-input-row">
@@ -110,10 +134,12 @@ export default function AddressPicker({
             onChange(e.target.value);
             setOpen(true);
           }}
+          onKeyDown={handleKeyDown}
           placeholder={placeholder}
           aria-label={ariaLabel}
           autoComplete="off"
         />
+        {loading && <span className="addr-spinner" aria-label="Searching" />}
         {allowGps && (
           <button
             type="button"
@@ -132,18 +158,24 @@ export default function AddressPicker({
       {open && (results.length > 0 || loading) && (
         <div className="addr-dropdown" role="listbox" aria-label={ariaLabel + " suggestions"}>
           {loading && results.length === 0 ? (
-            <div className="addr-dd-empty">Searching addresses…</div>
+            <div className="addr-dd-empty">
+              <span className="addr-spinner inline" /> Searching DMV addresses &amp; places…
+            </div>
           ) : (
-            results.map((item) => (
+            results.map((item, idx) => (
               <button
                 key={item.id}
                 type="button"
-                className="addr-dd-item"
-                onMouseDown={(e) => {
+                role="option"
+                aria-selected={idx === activeIdx}
+                className={"addr-dd-item" + (idx === activeIdx ? " active" : "")}
+                onPointerDown={(e) => {
                   e.preventDefault();
-                  onChange(item.label);
-                  onSelect({ label: item.label, lat: item.lat, lon: item.lon });
-                  setOpen(false);
+                  commitSelection(item);
+                }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  commitSelection(item);
                 }}
               >
                 <span className={"addr-kind-tag kind-" + item.kind}>

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CorridorId } from "@/lib/toll-corridors";
 import type { TollHistoryAnalyticsPayload } from "@/lib/tolls-service";
 
@@ -12,6 +12,43 @@ const CORRIDOR_TABS: Array<{ id: CorridorId; label: string }> = [
   { id: "i95", label: "I-95" },
 ];
 
+// Corridor baseline travel-time profiles for estimated corridor drive time & minutes saved
+const CORRIDOR_TIME_PROFILE: Record<
+  CorridorId,
+  { baseExpressMin: number; baseFreeMin: number; maxCongestionAddMin: number; typicalMaxToll: number }
+> = {
+  "i66-inside": { baseExpressMin: 11, baseFreeMin: 13, maxCongestionAddMin: 23, typicalMaxToll: 28 },
+  "i66-outside": { baseExpressMin: 21, baseFreeMin: 24, maxCongestionAddMin: 25, typicalMaxToll: 18 },
+  i495: { baseExpressMin: 14, baseFreeMin: 17, maxCongestionAddMin: 21, typicalMaxToll: 21 },
+  i395: { baseExpressMin: 9, baseFreeMin: 11, maxCongestionAddMin: 17, typicalMaxToll: 16 },
+  i95: { baseExpressMin: 27, baseFreeMin: 31, maxCongestionAddMin: 32, typicalMaxToll: 32 },
+};
+
+function formatHourET(hourDecimal: number): string {
+  const clamped = Math.max(0, Math.min(23.99, hourDecimal));
+  const totalMin = Math.round(clamped * 60);
+  const h24 = Math.floor(totalMin / 60) % 24;
+  const m = totalMin % 60;
+  const ampm = h24 >= 12 ? "PM" : "AM";
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${String(m).padStart(2, "0")} ${ampm} ET`;
+}
+
+function interpolateTypical(pattern: Array<{ hour: number; price: number }>, hr: number): number | null {
+  if (!pattern.length) return null;
+  if (hr <= pattern[0].hour) return pattern[0].price;
+  if (hr >= pattern[pattern.length - 1].hour) return pattern[pattern.length - 1].price;
+  for (let i = 0; i < pattern.length - 1; i++) {
+    const a = pattern[i];
+    const b = pattern[i + 1];
+    if (hr >= a.hour && hr <= b.hour) {
+      const t = b.hour === a.hour ? 0 : (hr - a.hour) / (b.hour - a.hour);
+      return Number((a.price + t * (b.price - a.price)).toFixed(2));
+    }
+  }
+  return pattern[pattern.length - 1].price;
+}
+
 interface TollHistoryChartProps {
   dirGroup: "eb-nb" | "wb-sb";
   onFocusCorridor?: (id: CorridorId) => void;
@@ -20,7 +57,9 @@ interface TollHistoryChartProps {
 export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHistoryChartProps) {
   const [selectedCorridor, setSelectedCorridor] = useState<CorridorId>("i66-inside");
   const [analytics, setAnalytics] = useState<TollHistoryAnalyticsPayload | null>(null);
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [scrubHour, setScrubHour] = useState<number | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const svgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -48,7 +87,7 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
   const svg = useMemo(() => {
     if (!data) return null;
     const W = 280;
-    const H = 96;
+    const H = 100;
     const padL = 24;
     const padR = 8;
     const padT = 10;
@@ -94,10 +133,61 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
         ? livePts.find((p) => p.ts === data.todayPeakTs) ?? null
         : null;
 
-    return { W, H, padL, padR, padT, padB, plotH, maxY, xOfHour, yOfPrice, typicalPath, livePts, liveLinePath, liveAreaPath, peakPt };
+    return { W, H, padL, padR, padT, padB, plotW, plotH, maxY, xOfHour, yOfPrice, typicalPath, livePts, liveLinePath, liveAreaPath, peakPt };
   }, [data]);
 
-  const activeHover = hoveredIdx !== null && svg?.livePts[hoveredIdx] ? svg.livePts[hoveredIdx] : null;
+  const updateScrubFromClientX = useCallback(
+    (clientX: number) => {
+      if (!svg || !svgRef.current) return;
+      const rect = svgRef.current.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const relX = ((clientX - rect.left) / rect.width) * svg.W;
+      const clampedX = Math.max(svg.padL, Math.min(svg.W - svg.padR, relX));
+      const rawHour = ((clampedX - svg.padL) / svg.plotW) * 24;
+      // Snap to nearest 15-min bucket (0.25 hr) for crisp scrubbing
+      const snapped = Math.round(rawHour * 4) / 4;
+      setScrubHour(Math.max(0, Math.min(23.75, snapped)));
+    },
+    [svg]
+  );
+
+  const scrubInfo = useMemo(() => {
+    if (scrubHour === null || !svg || !data) return null;
+    // Check if there is a logged live sample within 25 minutes of scrubbed hour
+    let nearestLive: (typeof svg.livePts)[number] | null = null;
+    let bestDiff = 0.42;
+    for (const pt of svg.livePts) {
+      const diff = Math.abs(pt.hourDecimal - scrubHour);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        nearestLive = pt;
+      }
+    }
+    const displayHour = nearestLive ? nearestLive.hourDecimal : scrubHour;
+    const typicalPrice = interpolateTypical(data.typicalPattern, displayHour);
+    const livePrice = nearestLive ? nearestLive.price : null;
+    const effectivePrice = livePrice !== null ? livePrice : typicalPrice ?? 0;
+
+    // Estimate corridor express vs. free-lane travel time & minutes saved
+    const prof = CORRIDOR_TIME_PROFILE[selectedCorridor];
+    const congestion = Math.min(1, Math.max(0, effectivePrice / prof.typicalMaxToll));
+    const estExpressMin = Math.round(prof.baseExpressMin + congestion * 3);
+    const estFreeMin = Math.round(prof.baseFreeMin + congestion * prof.maxCongestionAddMin);
+    const estSavedMin = Math.max(0, estFreeMin - estExpressMin);
+
+    return {
+      hour: displayHour,
+      timeLabel: nearestLive ? nearestLive.etTime : formatHourET(displayHour),
+      x: svg.xOfHour(displayHour),
+      livePrice,
+      liveY: livePrice !== null ? svg.yOfPrice(livePrice) : null,
+      typicalPrice,
+      typicalY: typicalPrice !== null ? svg.yOfPrice(typicalPrice) : null,
+      estExpressMin,
+      estFreeMin,
+      estSavedMin,
+    };
+  }, [scrubHour, svg, data, selectedCorridor]);
 
   return (
     <div className="spark-card history-peak-card">
@@ -124,7 +214,7 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
             className={"hist-tab" + (selectedCorridor === t.id ? " active" : "")}
             onClick={() => {
               setSelectedCorridor(t.id);
-              setHoveredIdx(null);
+              setScrubHour(null);
               onFocusCorridor?.(t.id);
             }}
           >
@@ -176,19 +266,92 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
         </div>
       </div>
 
-      {/* Interactive Time-of-Day SVG Chart */}
+      {/* Live Scrub Readout Bar (never clipped on narrow 390px screens) */}
       {svg && (
         <div className="hist-chart-wrap">
-          {activeHover && (
-            <div className="hist-tooltip">
-              <strong>{activeHover.etTime}</strong> ·{" "}
-              {activeHover.price === 0 ? "Free ($0.00)" : `$${activeHover.price.toFixed(2)}`} (Logged live)
-            </div>
-          )}
+          <div className={"hist-scrub-bar" + (scrubInfo ? " active" : "")} aria-live="polite">
+            {scrubInfo ? (
+              <>
+                <div className="hist-scrub-top">
+                  <strong className="hist-scrub-time">{scrubInfo.timeLabel}</strong>
+                  <div className="hist-scrub-prices">
+                    {scrubInfo.livePrice !== null && (
+                      <span className="hist-scrub-pill live">
+                        Live {scrubInfo.livePrice === 0 ? "Free ($0)" : `$${scrubInfo.livePrice.toFixed(2)}`}
+                      </span>
+                    )}
+                    {scrubInfo.typicalPrice !== null && (
+                      <span className="hist-scrub-pill typical">
+                        Typical {scrubInfo.typicalPrice === 0 ? "$0" : `$${scrubInfo.typicalPrice.toFixed(2)}`}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="hist-scrub-clear"
+                      onClick={() => setScrubHour(null)}
+                      aria-label="Clear chart scrub"
+                      title="Clear selection"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+                <div className="hist-scrub-mins">
+                  {scrubInfo.estSavedMin > 2 ? (
+                    <>
+                      <strong>~{scrubInfo.estSavedMin} min saved</strong> · Est. ~{scrubInfo.estExpressMin}m express vs ~{scrubInfo.estFreeMin}m free
+                    </>
+                  ) : (
+                    <>
+                      <strong>Free-flow</strong> · Est. ~{scrubInfo.estExpressMin}m corridor time (~{scrubInfo.estFreeMin}m free lanes)
+                    </>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="hist-scrub-hint">
+                Hold &amp; drag chart to inspect hours, cost &amp; minutes
+              </div>
+            )}
+          </div>
+
           <svg
-            className="hist-svg"
+            ref={svgRef}
+            className={"hist-svg hist-svg-scrub" + (isDragging ? " dragging" : "")}
             viewBox={`0 0 ${svg.W} ${svg.H}`}
-            onMouseLeave={() => setHoveredIdx(null)}
+            style={{ touchAction: "none" }}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              setIsDragging(true);
+              updateScrubFromClientX(e.clientX);
+            }}
+            onPointerMove={(e) => {
+              if (e.pointerType === "mouse" || isDragging) {
+                updateScrubFromClientX(e.clientX);
+              }
+            }}
+            onPointerUp={(e) => {
+              if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                e.currentTarget.releasePointerCapture?.(e.pointerId);
+              }
+              setIsDragging(false);
+            }}
+            onPointerCancel={() => setIsDragging(false)}
+            onTouchStart={(e) => {
+              if (e.touches[0]) {
+                setIsDragging(true);
+                updateScrubFromClientX(e.touches[0].clientX);
+              }
+            }}
+            onTouchMove={(e) => {
+              if (e.touches[0]) {
+                updateScrubFromClientX(e.touches[0].clientX);
+              }
+            }}
+            onTouchEnd={() => setIsDragging(false)}
+            onMouseLeave={() => {
+              if (!isDragging) setScrubHour(null);
+            }}
           >
             <defs>
               <linearGradient id="histLiveFill" x1="0" y1="0" x2="0" y2="1">
@@ -235,13 +398,13 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
               );
             })}
 
-            {/* Explicitly labeled Typical rush-hour pattern (dashed reference curve) */}
+            {/* Typical rush-hour pattern (dashed reference curve) */}
             {svg.typicalPath && (
               <path
                 d={svg.typicalPath}
                 fill="none"
-                stroke="rgba(245, 158, 11, 0.52)"
-                strokeWidth="1.4"
+                stroke="rgba(245, 158, 11, 0.56)"
+                strokeWidth="1.5"
                 strokeDasharray="3.5 3"
               />
             )}
@@ -259,25 +422,46 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
               />
             )}
 
-            {/* Interactive logged live points */}
+            {/* Logged live points */}
             {svg.livePts.map((pt, idx) => (
-              <g
+              <circle
                 key={pt.ts + "-" + idx}
-                style={{ cursor: "pointer" }}
-                onMouseEnter={() => setHoveredIdx(idx)}
-                onClick={() => setHoveredIdx(idx === hoveredIdx ? null : idx)}
-              >
-                <circle cx={pt.x} cy={pt.y} r="7" fill="transparent" />
-                <circle
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={hoveredIdx === idx ? 4.2 : 2.6}
-                  fill={svg.peakPt && pt.ts === svg.peakPt.ts && pt.price > 0 ? "#f97316" : "#38bdf8"}
-                  stroke="#0b1220"
-                  strokeWidth="1"
-                />
-              </g>
+                cx={pt.x}
+                cy={pt.y}
+                r={svg.peakPt && pt.ts === svg.peakPt.ts && pt.price > 0 ? 3.2 : 2.3}
+                fill={svg.peakPt && pt.ts === svg.peakPt.ts && pt.price > 0 ? "#f97316" : "#38bdf8"}
+                stroke="#0b1220"
+                strokeWidth="1"
+              />
             ))}
+
+            {/* Vertical Crosshair + Glowing Active Dots while Scrubbing */}
+            {scrubInfo && (
+              <g className="hist-crosshair" pointerEvents="none">
+                <line
+                  x1={scrubInfo.x}
+                  y1={svg.padT}
+                  x2={scrubInfo.x}
+                  y2={svg.padT + svg.plotH}
+                  stroke="#f8fafc"
+                  strokeOpacity="0.72"
+                  strokeWidth="1.1"
+                  strokeDasharray="2.5 2"
+                />
+                {scrubInfo.typicalY !== null && (
+                  <>
+                    <circle cx={scrubInfo.x} cy={scrubInfo.typicalY} r="6.5" fill="rgba(245,158,11,0.28)" />
+                    <circle cx={scrubInfo.x} cy={scrubInfo.typicalY} r="3.4" fill="#f59e0b" stroke="#0b1220" strokeWidth="1.2" />
+                  </>
+                )}
+                {scrubInfo.liveY !== null && (
+                  <>
+                    <circle cx={scrubInfo.x} cy={scrubInfo.liveY} r="7.5" fill="rgba(56,189,248,0.34)" />
+                    <circle cx={scrubInfo.x} cy={scrubInfo.liveY} r="4.0" fill="#38bdf8" stroke="#ffffff" strokeWidth="1.4" />
+                  </>
+                )}
+              </g>
+            )}
           </svg>
 
           {/* Honest Legend */}
