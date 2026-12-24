@@ -65,17 +65,57 @@ export interface CorridorLive {
   wbOrSb: CorridorDirectionData;
 }
 
+export interface MetroHistorySnapshot {
+  totalTrains: number;
+  byLine: Record<string, number>;
+  alertCount: number;
+  mode: "live" | "simulated";
+}
+
 export interface TollHistoryPoint {
   ts: number;
   i66OutEB: number | null;
   i66OutWB: number | null;
   i66InEB: number | null;
   i66InWB: number | null;
+  i66InSegments?: Record<string, number>;
   i495NB: number | null;
   i495SB: number | null;
   i395Price: number | null;
   i95Price: number | null;
   revDir: ReversibleDir;
+  metro?: MetroHistorySnapshot;
+  source?: "cron" | "request";
+}
+
+export interface CorridorPeakAnalytics {
+  corridorId: CorridorId;
+  corridorName: string;
+  direction: "eb-nb" | "wb-sb";
+  dirLabel: string;
+  currentPrice: number | null;
+  todayPeakPrice: number | null;
+  todayPeakTs: number | null;
+  todayPeakET: string | null;
+  loggedCount: number;
+  points: Array<{ ts: number; etTime: string; hourDecimal: number; price: number }>;
+  typicalPattern: Array<{ hour: number; price: number }>;
+  typicalPatternLabel: string;
+}
+
+export interface TollHistoryAnalyticsPayload {
+  updatedAt: string;
+  etDate: string;
+  etClock: string;
+  source: "cloudflare-kv" | "memory";
+  cronActive: boolean;
+  totalSamples24h: number;
+  totalSamplesToday: number;
+  totalSamplesAllTime: number;
+  daysLogged: number;
+  latestMetro: MetroHistorySnapshot | null;
+  history: TollHistoryPoint[];
+  corridors: Record<string, CorridorPeakAnalytics>;
 }
 
 export interface TollsPayload {
@@ -181,6 +221,208 @@ export async function getTollHistoryOnly(): Promise<{ history: TollHistoryPoint[
     }
   }
   return { history: memHistory.filter((p) => p.ts >= cutoff), source: "memory" };
+}
+
+
+// Explicitly labeled typical weekday rush-hour reference patterns (never presented as logged live data)
+const TYPICAL_RUSH_PATTERNS: Record<string, Array<{ hour: number; price: number }>> = {
+  "i66-inside:eb-nb": [
+    { hour: 5, price: 0 }, { hour: 5.5, price: 4 }, { hour: 6.5, price: 11 },
+    { hour: 7.5, price: 21 }, { hour: 8.25, price: 28 }, { hour: 9, price: 16 },
+    { hour: 9.5, price: 0 }, { hour: 12, price: 0 }, { hour: 17, price: 0 }, { hour: 22, price: 0 },
+  ],
+  "i66-inside:wb-sb": [
+    { hour: 5, price: 0 }, { hour: 9, price: 0 }, { hour: 14.5, price: 0 },
+    { hour: 15, price: 5 }, { hour: 16, price: 12 }, { hour: 17.25, price: 22 },
+    { hour: 18.25, price: 14 }, { hour: 19, price: 0 }, { hour: 22, price: 0 },
+  ],
+  "i66-outside:eb-nb": [
+    { hour: 5, price: 4.5 }, { hour: 6.5, price: 9 }, { hour: 7.75, price: 17.5 },
+    { hour: 8.5, price: 14 }, { hour: 10, price: 6 }, { hour: 14, price: 5.5 },
+    { hour: 17.5, price: 8.5 }, { hour: 21, price: 4.5 },
+  ],
+  "i66-outside:wb-sb": [
+    { hour: 5, price: 4 }, { hour: 8, price: 6.5 }, { hour: 12, price: 5 },
+    { hour: 15.5, price: 10 }, { hour: 17.25, price: 18 }, { hour: 18.5, price: 12 },
+    { hour: 21, price: 4 },
+  ],
+  "i495:eb-nb": [
+    { hour: 5, price: 5 }, { hour: 7.5, price: 14 }, { hour: 8.5, price: 17 },
+    { hour: 11, price: 8.5 }, { hour: 15.5, price: 12 }, { hour: 17.25, price: 19 },
+    { hour: 19.5, price: 9 }, { hour: 22, price: 5.5 },
+  ],
+  "i495:wb-sb": [
+    { hour: 5, price: 5 }, { hour: 7.75, price: 15 }, { hour: 10, price: 8.5 },
+    { hour: 14.5, price: 10 }, { hour: 17.25, price: 21 }, { hour: 19, price: 11 },
+    { hour: 22, price: 5.5 },
+  ],
+  "i395:eb-nb": [
+    { hour: 5, price: 3.5 }, { hour: 7.5, price: 12 }, { hour: 8.25, price: 16 },
+    { hour: 10, price: 5 }, { hour: 14, price: 4 }, { hour: 20, price: 3.5 },
+  ],
+  "i395:wb-sb": [
+    { hour: 11, price: 4 }, { hour: 15.5, price: 9 }, { hour: 17.25, price: 15 },
+    { hour: 18.5, price: 10 }, { hour: 21, price: 3.5 },
+  ],
+  "i95:eb-nb": [
+    { hour: 5, price: 9 }, { hour: 7.25, price: 24 }, { hour: 8.25, price: 29 },
+    { hour: 10, price: 14 }, { hour: 16, price: 16 }, { hour: 21, price: 10 },
+  ],
+  "i95:wb-sb": [
+    { hour: 11, price: 12 }, { hour: 15.5, price: 22 }, { hour: 17.25, price: 32 },
+    { hour: 18.75, price: 20 }, { hour: 21, price: 11 },
+  ],
+};
+
+function formatEtTime(ts: number): { etTime: string; etDate: string; hourDecimal: number } {
+  const d = new Date(ts);
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const parts = Object.fromEntries(fmt.formatToParts(d).map((p) => [p.type, p.value]));
+  const hour = Number(parts.hour || 0) % 24;
+  const minute = Number(parts.minute || 0);
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  const ampm = hour >= 12 ? "PM" : "AM";
+  return {
+    etTime: `${h12}:${String(minute).padStart(2, "0")} ${ampm} ET`,
+    etDate: `${parts.year}-${parts.month}-${parts.day}`,
+    hourDecimal: Number((hour + minute / 60).toFixed(2)),
+  };
+}
+
+export async function getTollHistoryAnalytics(): Promise<TollHistoryAnalyticsPayload> {
+  const now = new Date();
+  const et = getEasternParts(now);
+  const isoToday = `${et.datePicked.slice(6, 10)}-${et.datePicked.slice(0, 2)}-${et.datePicked.slice(3, 5)}`;
+  const kv = await getTollHistoryKV();
+
+  let list24h: TollHistoryPoint[] = [];
+  let todayList: TollHistoryPoint[] = [];
+  let source: "cloudflare-kv" | "memory" = "memory";
+  let totalSamplesAllTime = 0;
+  let daysLogged = 0;
+
+  if (kv) {
+    try {
+      const [raw24, rawDay, rawStats] = await Promise.all([
+        kv.get(KV_HISTORY_KEY),
+        kv.get(`history:${isoToday}`),
+        kv.get("hourly-stats"),
+      ]);
+      const cutoff = now.getTime() - HISTORY_MAX_AGE_MS;
+      if (raw24) {
+        const parsed = JSON.parse(raw24);
+        if (Array.isArray(parsed)) {
+          list24h = parsed.filter((p) => p && typeof p.ts === "number" && p.ts >= cutoff);
+          source = "cloudflare-kv";
+        }
+      }
+      if (rawDay) {
+        const parsed = JSON.parse(rawDay);
+        if (Array.isArray(parsed)) {
+          todayList = parsed.filter((p) => p && typeof p.ts === "number");
+          source = "cloudflare-kv";
+        }
+      }
+      if (rawStats) {
+        const st = JSON.parse(rawStats) as { totalSamples?: number; daysLogged?: string[] };
+        totalSamplesAllTime = st.totalSamples || 0;
+        daysLogged = Array.isArray(st.daysLogged) ? st.daysLogged.length : 0;
+      }
+    } catch {
+      // fall back to memory
+    }
+  }
+
+  if (list24h.length === 0) {
+    const cutoff = now.getTime() - HISTORY_MAX_AGE_MS;
+    list24h = memHistory.filter((p) => p.ts >= cutoff);
+  }
+  if (todayList.length === 0) {
+    todayList = list24h.filter((p) => formatEtTime(p.ts).etDate === isoToday);
+  }
+
+  const latestMetro =
+    [...list24h].reverse().find((p) => p.metro)?.metro ?? null;
+  const cronActive = list24h.some((p) => p.source === "cron") || totalSamplesAllTime > 0;
+
+  const specs: Array<{
+    key: string;
+    corridorId: CorridorId;
+    corridorName: string;
+    direction: "eb-nb" | "wb-sb";
+    dirLabel: string;
+    pick: (p: TollHistoryPoint) => number | null;
+  }> = [
+    { key: "i66-inside:eb-nb", corridorId: "i66-inside", corridorName: "I-66 Inside", direction: "eb-nb", dirLabel: "EB → DC", pick: (p) => p.i66InEB },
+    { key: "i66-inside:wb-sb", corridorId: "i66-inside", corridorName: "I-66 Inside", direction: "wb-sb", dirLabel: "WB → 495", pick: (p) => p.i66InWB },
+    { key: "i66-outside:eb-nb", corridorId: "i66-outside", corridorName: "I-66 Outside", direction: "eb-nb", dirLabel: "EB → 495", pick: (p) => p.i66OutEB },
+    { key: "i66-outside:wb-sb", corridorId: "i66-outside", corridorName: "I-66 Outside", direction: "wb-sb", dirLabel: "WB → Gainesville", pick: (p) => p.i66OutWB },
+    { key: "i495:eb-nb", corridorId: "i495", corridorName: "I-495 Express", direction: "eb-nb", dirLabel: "Northbound", pick: (p) => p.i495NB },
+    { key: "i495:wb-sb", corridorId: "i495", corridorName: "I-495 Express", direction: "wb-sb", dirLabel: "Southbound", pick: (p) => p.i495SB },
+    { key: "i395:eb-nb", corridorId: "i395", corridorName: "I-395 Express", direction: "eb-nb", dirLabel: "Reversible NB", pick: (p) => (p.revDir === "NB" ? p.i395Price : null) },
+    { key: "i395:wb-sb", corridorId: "i395", corridorName: "I-395 Express", direction: "wb-sb", dirLabel: "Reversible SB", pick: (p) => (p.revDir === "SB" ? p.i395Price : null) },
+    { key: "i95:eb-nb", corridorId: "i95", corridorName: "I-95 Express", direction: "eb-nb", dirLabel: "Reversible NB", pick: (p) => (p.revDir === "NB" ? p.i95Price : null) },
+    { key: "i95:wb-sb", corridorId: "i95", corridorName: "I-95 Express", direction: "wb-sb", dirLabel: "Reversible SB", pick: (p) => (p.revDir === "SB" ? p.i95Price : null) },
+  ];
+
+  const corridors: Record<string, CorridorPeakAnalytics> = {};
+  const sourceSeries = todayList.length >= 2 ? todayList : list24h;
+
+  for (const sp of specs) {
+    const pts = sourceSeries
+      .map((p) => {
+        const val = sp.pick(p);
+        if (val === null || !Number.isFinite(val)) return null;
+        const info = formatEtTime(p.ts);
+        return { ts: p.ts, etTime: info.etTime, hourDecimal: info.hourDecimal, price: val };
+      })
+      .filter((x): x is { ts: number; etTime: string; hourDecimal: number; price: number } => x !== null);
+
+    let peakPt: { ts: number; etTime: string; price: number } | null = null;
+    for (const pt of pts) {
+      if (!peakPt || pt.price > peakPt.price) {
+        peakPt = pt;
+      }
+    }
+
+    corridors[sp.key] = {
+      corridorId: sp.corridorId,
+      corridorName: sp.corridorName,
+      direction: sp.direction,
+      dirLabel: sp.dirLabel,
+      currentPrice: pts.length ? pts[pts.length - 1].price : null,
+      todayPeakPrice: peakPt ? peakPt.price : null,
+      todayPeakTs: peakPt ? peakPt.ts : null,
+      todayPeakET: peakPt ? peakPt.etTime : null,
+      loggedCount: pts.length,
+      points: pts,
+      typicalPattern: TYPICAL_RUSH_PATTERNS[sp.key] || [],
+      typicalPatternLabel: "Typical rush-hour pattern",
+    };
+  }
+
+  return {
+    updatedAt: now.toISOString(),
+    etDate: isoToday,
+    etClock: et.etClock,
+    source,
+    cronActive,
+    totalSamples24h: list24h.length,
+    totalSamplesToday: todayList.length,
+    totalSamplesAllTime: Math.max(totalSamplesAllTime, list24h.length),
+    daysLogged: Math.max(daysLogged, list24h.length > 0 ? 1 : 0),
+    latestMetro,
+    history: list24h,
+    corridors,
+  };
 }
 
 function getEasternParts(now = new Date()) {

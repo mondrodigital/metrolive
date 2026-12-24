@@ -62,6 +62,11 @@ export interface CommutePayload {
     destStation: SlimStation;
     originAccessMiles: number;
     destWalkMiles: number;
+    accessMode: "walk" | "drive";
+    accessMin: number;
+    accessCoords: [number, number][];
+    egressMin: number;
+    egressCoords: [number, number][];
     fare: number;
     fareSource: "wmata-live" | "wmata-schedule";
     parkingFee: number;
@@ -77,6 +82,27 @@ export interface CommutePayload {
       minutes: number | null;
       source: "wmata-live" | "unavailable";
     } | null;
+  };
+  widgetSummary: {
+    winner: "free-drive" | "express" | "metro";
+    winnerLabel: string;
+    winnerReason: string;
+    freeDriveMin: number;
+    freeDriveMiles: number;
+    expressDriveMin: number;
+    expressDriveMiles: number;
+    expressToll: number | null;
+    metroTotalMin: number;
+    metroCost: number;
+    metroAccessMode: "walk" | "drive";
+    metroAccessMin: number;
+    metroAccessMiles: number;
+    metroWalkDestMin: number;
+    metroWalkDestMiles: number;
+    nextTrainMin: number | null;
+    originStation: string;
+    destStation: string;
+    updatedAtET: string;
   };
 }
 
@@ -182,17 +208,84 @@ function getEasternPeakState() {
   return { isWeekday, isAmPeak, isPmPeak, isWmataPeak };
 }
 
-function nearestStation(lon: number, lat: number): { station: SlimStation; distMiles: number } {
-  let best = WMATA_STATIONS[0];
-  let bestM = Infinity;
-  for (const s of WMATA_STATIONS) {
-    const d = haversine([lon, lat], [s.lon, s.lat]);
-    if (d < bestM) {
-      bestM = d;
-      best = s;
+function nearestStations(lon: number, lat: number, count = 3): Array<{ station: SlimStation; distMiles: number }> {
+  return WMATA_STATIONS.map((s) => ({
+    station: s,
+    distMiles: haversine([lon, lat], [s.lon, s.lat]) / 1609.344,
+  }))
+    .sort((a, b) => a.distMiles - b.distMiles)
+    .slice(0, count);
+}
+
+function pickBestStationPair(fromLon: number, fromLat: number, toLon: number, toLat: number) {
+  const origCands = nearestStations(fromLon, fromLat, 3);
+  const destCands = nearestStations(toLon, toLat, 2);
+  let best = { orig: origCands[0], dest: destCands[0], score: Infinity };
+  for (const o of origCands) {
+    for (const d of destCands) {
+      if (o.station.code === d.station.code) continue;
+      const sharedLine = o.station.lineCodes.some((l) => d.station.lineCodes.includes(l));
+      const accessPen = o.distMiles <= 0.75 ? o.distMiles * 18 : o.distMiles * 3.8 + 4;
+      const egressPen = d.distMiles * 18;
+      const transferPen = sharedLine ? 0 : 6;
+      const railMiles = haversine([o.station.lon, o.station.lat], [d.station.lon, d.station.lat]) / 1609.344;
+      const score = accessPen + egressPen + transferPen + railMiles * 2.1;
+      if (score < best.score) {
+        best = { orig: o, dest: d, score };
+      }
     }
   }
-  return { station: best, distMiles: bestM / 1609.344 };
+  return { origSt: best.orig, destSt: best.dest };
+}
+
+async function fetchOsrmLeg(
+  profile: "driving" | "foot",
+  fromLon: number,
+  fromLat: number,
+  toLon: number,
+  toLat: number,
+  fallbackMiles: number
+): Promise<{ miles: number; minutes: number; coords: [number, number][] }> {
+  const fallbackCoords: [number, number][] = [
+    [fromLon, fromLat],
+    [toLon, toLat],
+  ];
+  const fallbackMin =
+    profile === "foot"
+      ? Math.max(2, Math.round(fallbackMiles * 19.5))
+      : Math.max(3, Math.round(fallbackMiles * 2.8 + 2));
+
+  try {
+    const osrmUrl = `https://router.project-osrm.org/route/v1/${profile}/${fromLon},${fromLat};${toLon},${toLat}?geometries=geojson&overview=simplified`;
+    const res = await fetchWithTimeout(osrmUrl, { headers: { "User-Agent": "MetroLiveDC/6.0" } }, 3800);
+    if (res.ok) {
+      const json = (await res.json()) as {
+        routes?: Array<{ distance: number; duration: number; geometry?: { coordinates?: [number, number][] } }>;
+      };
+      const rt = json.routes?.[0];
+      if (rt && Number.isFinite(rt.distance) && Number.isFinite(rt.duration)) {
+        const miles = rt.distance / 1609.344;
+        // OSRM foot server sometimes uses driving speeds on public demo; clamp walking speed ~3 mph (20 min/mi)
+        const rawMin = Math.round(rt.duration / 60);
+        const minutes =
+          profile === "foot"
+            ? Math.max(2, Math.round(Math.max(rawMin, miles * 18.5)))
+            : Math.max(3, rawMin);
+        return {
+          miles: Number(miles.toFixed(2)),
+          minutes,
+          coords: rt.geometry?.coordinates?.length ? rt.geometry.coordinates : fallbackCoords,
+        };
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  return {
+    miles: Number((fallbackMiles * 1.18).toFixed(2)),
+    minutes: fallbackMin,
+    coords: fallbackCoords,
+  };
 }
 
 export async function GET(request: Request) {
@@ -200,9 +293,14 @@ export async function GET(request: Request) {
   const fromQuery = url.searchParams.get("from") || "Fairfax, VA";
   const toQuery = url.searchParams.get("to") || "Downtown DC";
 
+  const fromLatParam = url.searchParams.get("fromLat") ?? url.searchParams.get("originLat");
+  const fromLonParam = url.searchParams.get("fromLon") ?? url.searchParams.get("originLng") ?? url.searchParams.get("originLon");
+  const toLatParam = url.searchParams.get("toLat") ?? url.searchParams.get("destLat");
+  const toLonParam = url.searchParams.get("toLon") ?? url.searchParams.get("destLng") ?? url.searchParams.get("destLon");
+
   const [fromPlace, toPlace, tolls, traffic] = await Promise.all([
-    resolvePlace(fromQuery, url.searchParams.get("fromLat"), url.searchParams.get("fromLon")),
-    resolvePlace(toQuery, url.searchParams.get("toLat"), url.searchParams.get("toLon")),
+    resolvePlace(fromQuery, fromLatParam, fromLonParam),
+    resolvePlace(toQuery, toLatParam, toLonParam),
     getLiveTolls(true),
     getLiveTraffic().catch(() => null),
   ]);
@@ -513,8 +611,26 @@ export async function GET(request: Request) {
     else verdict = "Skip toll";
   }
 
-  const origSt = nearestStation(fromPlace.lon, fromPlace.lat);
-  const destSt = nearestStation(toPlace.lon, toPlace.lat);
+  const { origSt, destSt } = pickBestStationPair(fromPlace.lon, fromPlace.lat, toPlace.lon, toPlace.lat);
+  const accessMode: "walk" | "drive" = origSt.distMiles <= 0.75 ? "walk" : "drive";
+  const [accessLeg, egressLeg] = await Promise.all([
+    fetchOsrmLeg(
+      accessMode === "walk" ? "foot" : "driving",
+      fromPlace.lon,
+      fromPlace.lat,
+      origSt.station.lon,
+      origSt.station.lat,
+      origSt.distMiles
+    ),
+    fetchOsrmLeg(
+      "foot",
+      destSt.station.lon,
+      destSt.station.lat,
+      toPlace.lon,
+      toPlace.lat,
+      destSt.distMiles
+    ),
+  ]);
   const railDistMiles =
     haversine([origSt.station.lon, origSt.station.lat], [destSt.station.lon, destSt.station.lat]) / 1609.344;
   let fare = peak.isWmataPeak
@@ -591,8 +707,8 @@ export async function GET(request: Request) {
     }
   }
 
-  const accessMin = Math.min(18, Math.max(4, Math.round(origSt.distMiles * 3.2)));
-  const egressMin = Math.min(15, Math.max(3, Math.round(destSt.distMiles * 12)));
+  const accessMin = accessLeg.minutes;
+  const egressMin = egressLeg.minutes;
   const waitMin =
     nextTrain?.minutes !== null && nextTrain?.minutes !== undefined ? Math.min(12, nextTrain.minutes) : 6;
   const metroTotalMin = accessMin + waitMin + railMin + egressMin;
@@ -615,12 +731,38 @@ export async function GET(request: Request) {
     ? "Arlington garage ~$12–18/day"
     : "Destination parking varies";
 
+  // Compute 3-way door-to-door winner (Free Drive vs Express Lanes vs Door-to-Door Metro)
+  let winner: "free-drive" | "express" | "metro" = "free-drive";
+  let winnerLabel = "Free Drive";
+  let winnerReason = `${freeEtaMin} min door-to-door · $0 toll`;
+  const hasActiveToll = totalToll !== null && totalToll > 0 && timeSavedMin >= 4;
+  if (metroTotalMin <= freeEtaMin + 5 && (hasActiveToll ? totalCost < (totalToll ?? 0) + 4 : true)) {
+    winner = "metro";
+    winnerLabel = "Door-to-Door Metro";
+    winnerReason = `${metroTotalMin} min total · ${totalCost.toFixed(2)} (${origSt.station.name} → ${destSt.station.name})`;
+  } else if (hasActiveToll && (verdict === "Worth it" || (timeSavedMin >= 8 && (totalToll ?? 99) <= 14))) {
+    winner = "express";
+    winnerLabel = "Express Lanes";
+    winnerReason = `${expressEtaMin} min (saves ${timeSavedMin}m) · ${(totalToll ?? 0).toFixed(2)} live toll`;
+  } else {
+    winner = "free-drive";
+    winnerLabel = "Free Drive";
+    winnerReason =
+      totalToll && totalToll > 0
+        ? `${freeEtaMin} min · skip ${totalToll.toFixed(2)} toll (only saves ${timeSavedMin}m)`
+        : `${freeEtaMin} min door-to-door · $0 toll`;
+  }
+
+  const distRounded = Number(distanceMiles.toFixed(1));
+  const accessMilesRounded = Number(accessLeg.miles.toFixed(1));
+  const egressMilesRounded = Number(egressLeg.miles.toFixed(1));
+
   const payload: CommutePayload = {
     from: fromPlace,
     to: toPlace,
     updatedAtET: tolls.etClock,
     routeCoords,
-    distanceMiles: Number(distanceMiles.toFixed(1)),
+    distanceMiles: distRounded,
     express: {
       totalToll,
       hasUnavailableSegment,
@@ -647,8 +789,13 @@ export async function GET(request: Request) {
     metro: {
       originStation: origSt.station,
       destStation: destSt.station,
-      originAccessMiles: Number(origSt.distMiles.toFixed(1)),
-      destWalkMiles: Number(destSt.distMiles.toFixed(1)),
+      originAccessMiles: accessMilesRounded,
+      destWalkMiles: egressMilesRounded,
+      accessMode,
+      accessMin,
+      accessCoords: accessLeg.coords,
+      egressMin,
+      egressCoords: egressLeg.coords,
       fare,
       fareSource,
       parkingFee,
@@ -659,6 +806,27 @@ export async function GET(request: Request) {
       waitMin,
       driveParkingNote,
       nextTrain,
+    },
+    widgetSummary: {
+      winner,
+      winnerLabel,
+      winnerReason,
+      freeDriveMin: freeEtaMin,
+      freeDriveMiles: distRounded,
+      expressDriveMin: expressEtaMin,
+      expressDriveMiles: distRounded,
+      expressToll: totalToll,
+      metroTotalMin,
+      metroCost: totalCost,
+      metroAccessMode: accessMode,
+      metroAccessMin: accessMin,
+      metroAccessMiles: accessMilesRounded,
+      metroWalkDestMin: egressMin,
+      metroWalkDestMiles: egressMilesRounded,
+      nextTrainMin: nextTrain?.minutes ?? null,
+      originStation: origSt.station.name,
+      destStation: destSt.station.name,
+      updatedAtET: tolls.etClock,
     },
   };
 

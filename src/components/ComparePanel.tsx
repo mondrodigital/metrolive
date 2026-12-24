@@ -1,32 +1,30 @@
 "use client";
 
+import React, { useEffect, useState } from "react";
 import type { CommutePayload } from "@/app/api/commute/route";
 import type { TrafficIncident, TrafficPayload } from "@/lib/traffic-service";
-import { LINE_META, type LineCode } from "@/lib/types";
 import IncidentSummaryCard from "./IncidentSummaryCard";
+import AddressPicker, { type SelectedAddress } from "./AddressPicker";
+import { LINE_META, type LineCode } from "@/lib/types";
 
 const LINE_COLORS: Record<LineCode, string> = {
-  RD: "#ff243c",
-  OR: "#ff9b1a",
-  SV: "#b8c2cc",
-  BL: "#00b0ff",
-  YL: "#ffd60a",
-  GR: "#00c864",
+  RD: "#f03e4d",
+  OR: "#ff8c1a",
+  SV: "#dce4ee",
+  BL: "#1e9bff",
+  YL: "#ffd426",
+  GR: "#16c47f",
 };
 
-export interface CommutePreset {
-  id: string;
-  label: string;
-  from: string;
-  to: string;
-}
+const STORAGE_HOME_KEY = "metro-live:saved-home-v1";
+const STORAGE_WORK_KEY = "metro-live:saved-work-v1";
 
-export const COMMUTE_PRESETS: CommutePreset[] = [
-  { id: "vienna-mc", label: "Vienna → Metro Ctr", from: "Vienna/Fairfax, VA", to: "Metro Center, DC" },
-  { id: "fairfax-rosslyn", label: "Fairfax → Rosslyn", from: "Fairfax, VA", to: "Rosslyn, VA" },
-  { id: "tysons-mc", label: "Tysons → Metro Ctr", from: "Tysons, VA", to: "Metro Center, DC" },
-  { id: "reston-fw", label: "Reston → Farragut W", from: "Reston, VA", to: "Farragut West, DC" },
-];
+export interface RouteSubmitCoords {
+  fromLat?: number;
+  fromLon?: number;
+  toLat?: number;
+  toLon?: number;
+}
 
 interface ComparePanelProps {
   commute: CommutePayload | null;
@@ -37,7 +35,7 @@ interface ComparePanelProps {
   toInput: string;
   onFromChange: (v: string) => void;
   onToChange: (v: string) => void;
-  onSubmitRoute: (from?: string, to?: string) => void;
+  onSubmitRoute: (from?: string, to?: string, coords?: RouteSubmitCoords) => void;
   onSwapRoute: () => void;
   onShareCommute: () => void;
   onSelectIncident?: (inc: TrafficIncident) => void;
@@ -57,122 +55,176 @@ export default function ComparePanel({
   onShareCommute,
   onSelectIncident,
 }: ComparePanelProps) {
-  const driveFastestMin = commute
-    ? Math.min(commute.express.etaMin, commute.freeLanes.etaMin)
-    : null;
-  const driveToll = commute?.express.totalToll ?? 0;
-  const metroMin = commute?.metro.etaMin ?? null;
-  const metroTotalCost = commute
-    ? commute.metro.totalCost ?? Number((commute.metro.fare + (commute.metro.parkingFee || 0)).toFixed(2))
-    : null;
+  const [fromCoords, setFromCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [toCoords, setToCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [savedHome, setSavedHome] = useState<SelectedAddress | null>(null);
+  const [savedWork, setSavedWork] = useState<SelectedAddress | null>(null);
 
-  const fastestWinner =
-    driveFastestMin !== null && metroMin !== null
-      ? driveFastestMin <= metroMin
-        ? "drive"
-        : "metro"
-      : null;
+  useEffect(() => {
+    try {
+      const h = window.localStorage.getItem(STORAGE_HOME_KEY);
+      const w = window.localStorage.getItem(STORAGE_WORK_KEY);
+      if (h) setSavedHome(JSON.parse(h) as SelectedAddress);
+      if (w) setSavedWork(JSON.parse(w) as SelectedAddress);
+    } catch {
+      // ignore
+    }
+  }, []);
 
-  const cheapestWinner =
-    commute && metroTotalCost !== null
-      ? driveToll > 0 && metroTotalCost <= driveToll
-        ? "metro"
-        : "drive-free"
-      : null;
+  function saveSlot(slot: "home" | "work") {
+    const place =
+      slot === "home"
+        ? commute?.from || (fromCoords ? { label: fromInput, ...fromCoords } : null)
+        : commute?.to || (toCoords ? { label: toInput, ...toCoords } : null);
+    if (!place || !place.label) return;
+    const obj: SelectedAddress = { label: place.label, lat: place.lat, lon: place.lon };
+    try {
+      window.localStorage.setItem(slot === "home" ? STORAGE_HOME_KEY : STORAGE_WORK_KEY, JSON.stringify(obj));
+    } catch {
+      // ignore
+    }
+    if (slot === "home") setSavedHome(obj);
+    else setSavedWork(obj);
+  }
 
-  let overallWinner: "metro" | "express" | "free" | null = null;
-  let overallReason = "";
-  if (commute && metroMin !== null && metroTotalCost !== null) {
-    const expressTime = commute.express.etaMin;
-    const freeTime = commute.freeLanes.etaMin;
-    const toll = commute.express.totalToll ?? 0;
-    const metroFasterOrClose = metroMin <= expressTime + 8;
-
-    if (metroFasterOrClose && (toll >= 6 || commute.metro.driveParkingNote.includes("DC garage"))) {
-      overallWinner = "metro";
-      overallReason =
-        metroMin <= expressTime
-          ? `Metro is ${expressTime - metroMin}m faster & skips $${toll.toFixed(2)} toll + parking`
-          : `Within ${metroMin - expressTime}m of driving & saves $${toll.toFixed(2)} toll + DC parking`;
-    } else if (commute.express.verdict === "Worth it" || commute.express.verdict === "Free right now") {
-      overallWinner = "express";
-      overallReason =
-        toll === 0
-          ? `Express Lanes are free & ${Math.max(0, metroMin - expressTime)}m faster than Metro`
-          : `Saves ${commute.express.timeSavedMin}m vs free lanes for $${toll.toFixed(2)}`;
-    } else if (freeTime <= metroMin + 5) {
-      overallWinner = "free";
-      overallReason = `Free lanes are ${freeTime}m with $0 toll right now`;
+  function applySaved(slot: "home" | "work") {
+    const item = slot === "home" ? savedHome : savedWork;
+    if (!item) return;
+    if (slot === "home") {
+      onFromChange(item.label);
+      setFromCoords({ lat: item.lat, lon: item.lon });
+      onSubmitRoute(item.label, toInput, {
+        fromLat: item.lat,
+        fromLon: item.lon,
+        toLat: toCoords?.lat,
+        toLon: toCoords?.lon,
+      });
     } else {
-      overallWinner = "metro";
-      overallReason = `$${metroTotalCost.toFixed(2)} total & avoids highway delays`;
+      onToChange(item.label);
+      setToCoords({ lat: item.lat, lon: item.lon });
+      onSubmitRoute(fromInput, item.label, {
+        fromLat: fromCoords?.lat,
+        fromLon: fromCoords?.lon,
+        toLat: item.lat,
+        toLon: item.lon,
+      });
     }
   }
 
+  const ws = commute?.widgetSummary;
+  const winnerKey = ws?.winner || "free-drive";
+
   return (
     <div className="compare-panel">
-      <div className="tolls-chips-rail">
-        {COMMUTE_PRESETS.map((p) => {
-          const active =
-            fromInput.toLowerCase().includes(p.from.split(",")[0].toLowerCase()) &&
-            toInput.toLowerCase().includes(p.to.split(",")[0].toLowerCase());
-          return (
-            <button
-              key={p.id}
-              type="button"
-              className={"tolls-chip" + (active ? " active" : "")}
-              onClick={() => {
-                onFromChange(p.from);
-                onToChange(p.to);
-                onSubmitRoute(p.from, p.to);
-              }}
-            >
-              {p.label}
-            </button>
-          );
-        })}
+      {/* Saved Home / Work Quick Slots */}
+      <div className="saved-slots-row">
+        {savedHome ? (
+          <button type="button" className="saved-slot-chip" onClick={() => applySaved("home")} title={savedHome.label}>
+            🏠 Home: <strong>{savedHome.label.split(",")[0]}</strong>
+          </button>
+        ) : (
+          <button type="button" className="saved-slot-chip ghost" onClick={() => saveSlot("home")}>
+            + Save Home
+          </button>
+        )}
+        {savedWork ? (
+          <button type="button" className="saved-slot-chip" onClick={() => applySaved("work")} title={savedWork.label}>
+            💼 Work: <strong>{savedWork.label.split(",")[0]}</strong>
+          </button>
+        ) : (
+          <button type="button" className="saved-slot-chip ghost" onClick={() => saveSlot("work")}>
+            + Save Dest
+          </button>
+        )}
+        {(savedHome || savedWork) && commute && (
+          <button
+            type="button"
+            className="saved-slot-mini"
+            onClick={() => {
+              saveSlot("home");
+              saveSlot("work");
+            }}
+            title="Update saved Home & Work from current addresses"
+          >
+            Update
+          </button>
+        )}
       </div>
 
+      {/* Exact Home -> Destination Address Autocomplete Form */}
       <form
-        className="tolls-form"
+        className="tolls-route-form"
         onSubmit={(e) => {
           e.preventDefault();
-          onSubmitRoute();
+          onSubmitRoute(fromInput, toInput, {
+            fromLat: fromCoords?.lat,
+            fromLon: fromCoords?.lon,
+            toLat: toCoords?.lat,
+            toLon: toCoords?.lon,
+          });
         }}
       >
         <div className="tolls-inputs-wrap">
-          <div className="tolls-input-row">
-            <span className="tolls-dot from" />
-            <input
-              className="tolls-input"
+          <div className="tolls-inputs-col">
+            <AddressPicker
+              dotClass="from"
               value={fromInput}
-              onChange={(e) => onFromChange(e.target.value)}
-              placeholder="Origin (e.g. Vienna, VA)"
-              aria-label="Commute origin"
+              placeholder="Exact home address or area…"
+              ariaLabel="Origin address"
+              allowGps
+              onChange={(v) => {
+                onFromChange(v);
+                setFromCoords(null);
+              }}
+              onSelect={(addr) => {
+                setFromCoords({ lat: addr.lat, lon: addr.lon });
+                onSubmitRoute(addr.label, toInput, {
+                  fromLat: addr.lat,
+                  fromLon: addr.lon,
+                  toLat: toCoords?.lat,
+                  toLon: toCoords?.lon,
+                });
+              }}
             />
-          </div>
-          <div className="tolls-input-row">
-            <span className="tolls-dot to" />
-            <input
-              className="tolls-input"
+            <AddressPicker
+              dotClass="to"
               value={toInput}
-              onChange={(e) => onToChange(e.target.value)}
-              placeholder="Destination (e.g. Metro Center)"
-              aria-label="Commute destination"
+              placeholder="Exact destination address or Metro…"
+              ariaLabel="Destination address"
+              onChange={(v) => {
+                onToChange(v);
+                setToCoords(null);
+              }}
+              onSelect={(addr) => {
+                setToCoords({ lat: addr.lat, lon: addr.lon });
+                onSubmitRoute(fromInput, addr.label, {
+                  fromLat: fromCoords?.lat,
+                  fromLon: fromCoords?.lon,
+                  toLat: addr.lat,
+                  toLon: addr.lon,
+                });
+              }}
+              rightSlot={
+                <button
+                  type="submit"
+                  className="tolls-go-btn"
+                  disabled={commuteLoading}
+                  title="Compare Free Drive, Express Lanes & Metro"
+                >
+                  {commuteLoading ? "···" : "→"}
+                </button>
+              }
             />
-            <button
-              type="submit"
-              className="tolls-inline-go"
-              disabled={commuteLoading}
-              title="Compare Drive vs Metro"
-            >
-              {commuteLoading ? "···" : "→"}
-            </button>
           </div>
           <button
             type="button"
             className="tolls-swap-btn"
-            onClick={onSwapRoute}
+            onClick={() => {
+              const prevFrom = fromCoords;
+              setFromCoords(toCoords);
+              setToCoords(prevFrom);
+              onSwapRoute();
+            }}
             title="Swap origin and destination"
           >
             ⇅
@@ -182,11 +234,12 @@ export default function ComparePanel({
 
       {commuteError && <div className="tolls-error">{commuteError}</div>}
 
-      {commute && overallWinner && (
+      {commute && ws && (
         <>
-          <div className={"winner-banner win-" + overallWinner}>
+          {/* Best Option Right Now Banner */}
+          <div className={"winner-banner win-" + (winnerKey === "free-drive" ? "free" : winnerKey)}>
             <div className="winner-top">
-              <span className="winner-kicker">RIGHT NOW WINNER</span>
+              <span className="winner-kicker">BEST OPTION RIGHT NOW</span>
               <button
                 type="button"
                 className="share-mini-btn"
@@ -196,76 +249,111 @@ export default function ComparePanel({
                 Share
               </button>
             </div>
-            <div className="winner-title">
-              {overallWinner === "metro"
-                ? "Take Metro"
-                : overallWinner === "express"
-                ? "Drive Express Lanes"
-                : "Drive Free Lanes"}
-            </div>
-            <div className="winner-reason">{overallReason}</div>
+            <div className="winner-title">{ws.winnerLabel}</div>
+            <div className="winner-reason">{ws.winnerReason}</div>
             <div className="winner-badges">
               <span className="w-pill">
-                Fastest: <strong>{fastestWinner === "drive" ? `Drive (${driveFastestMin}m)` : `Metro (${metroMin}m)`}</strong>
+                Door-to-door · <strong>{commute.distanceMiles} mi</strong>
               </span>
               <span className="w-pill">
-                Cheapest: <strong>{cheapestWinner === "metro" ? `Metro ($${metroTotalCost?.toFixed(2)})` : "Free Lanes ($0 toll)"}</strong>
+                Updated <strong>{ws.updatedAtET}</strong>
               </span>
             </div>
           </div>
 
-          <div className="h2h-grid">
-            <div className={"h2h-card" + (overallWinner !== "metro" ? " is-winner" : "")}>
-              <div className="h2h-head">
-                <span className="h2h-mode">DRIVE</span>
-                {overallWinner !== "metro" && <span className="rec-tag">Best</span>}
-              </div>
-              <div className="h2h-big-time">{commute.express.etaMin} min</div>
-              <div className="h2h-big-cost">
-                {commute.express.totalToll === null
-                  ? "Toll N/A"
-                  : commute.express.totalToll === 0
-                  ? "$0 toll"
-                  : `$${commute.express.totalToll.toFixed(2)} toll`}
-              </div>
-              <div className="h2h-breakdown">
-                <div className="h2h-row">
-                  <span>Free lanes</span>
-                  <strong>{commute.freeLanes.etaMin}m ($0)</strong>
+          {/* 3-Way Door-to-Door Comparison Cards */}
+          <div className="threeway-stack">
+            {/* 1. Free Drive */}
+            <div className={"tw-card" + (winnerKey === "free-drive" ? " is-winner" : "")}>
+              <div className="tw-head">
+                <div className="tw-title-row">
+                  <span className="tw-badge free">FREE DRIVE</span>
+                  <span className="tw-sub">{commute.distanceMiles} mi · non-toll</span>
                 </div>
-                <div className="h2h-row">
-                  <span>Distance</span>
-                  <strong>{commute.distanceMiles} mi</strong>
-                </div>
-                <div className="h2h-row">
-                  <span>Traffic</span>
-                  <strong>{commute.freeLanes.delayMin > 0 ? `+${commute.freeLanes.delayMin}m delay` : "Normal"}</strong>
+                <div className="tw-metrics">
+                  <strong className="tw-time">{commute.freeLanes.etaMin}m</strong>
+                  <span className="tw-cost ok">$0 toll</span>
                 </div>
               </div>
-              <div className="h2h-footnote">{commute.metro.driveParkingNote}</div>
+              <div className="tw-foot">
+                <span>{commute.freeLanes.delayNote}</span>
+                <span>{commute.metro.driveParkingNote}</span>
+              </div>
             </div>
 
-            <div className={"h2h-card" + (overallWinner === "metro" ? " is-winner" : "")}>
-              <div className="h2h-head">
-                <span className="h2h-mode">METRO</span>
-                {overallWinner === "metro" && <span className="rec-tag">Best</span>}
-              </div>
-              <div className="h2h-big-time">{commute.metro.etaMin} min</div>
-              <div className="h2h-big-cost">
-                ${(metroTotalCost ?? commute.metro.fare).toFixed(2)}
-                <span className="h2h-cost-sub"> total</span>
-              </div>
-              <div className="h2h-breakdown">
-                <div className="h2h-row">
-                  <span>{commute.metro.isPeak ? "Peak fare" : "Off-peak"}</span>
-                  <strong>${commute.metro.fare.toFixed(2)}</strong>
+            {/* 2. Express Lanes */}
+            <div className={"tw-card" + (winnerKey === "express" ? " is-winner" : "")}>
+              <div className="tw-head">
+                <div className="tw-title-row">
+                  <span className="tw-badge express">EXPRESS LANES</span>
+                  <span className="tw-sub">
+                    {commute.express.timeSavedMin > 0
+                      ? `Saves ${commute.express.timeSavedMin}m · ${commute.express.verdict}`
+                      : commute.express.verdict}
+                  </span>
                 </div>
-                <div className="h2h-row">
-                  <span>Parking</span>
-                  <strong>{commute.metro.parkingFee > 0 ? `$${commute.metro.parkingFee.toFixed(2)}` : "$0"}</strong>
+                <div className="tw-metrics">
+                  <strong className="tw-time">{commute.express.etaMin}m</strong>
+                  <span className="tw-cost">
+                    {commute.express.totalToll === null
+                      ? "N/A"
+                      : commute.express.totalToll === 0
+                      ? "Free"
+                      : `$${commute.express.totalToll.toFixed(2)}`}
+                  </span>
                 </div>
-                <div className="h2h-row">
-                  <span>Next train</span>
+              </div>
+              {commute.express.segments.length > 0 && (
+                <div className="tw-segs">
+                  {commute.express.segments.map((s, idx) => (
+                    <div key={idx} className="tw-seg-row">
+                      <span>
+                        {s.corridorName} {s.direction} ({s.entryLabel} → {s.exitLabel})
+                      </span>
+                      <strong>
+                        {s.status === "free-off-peak" || s.price === 0
+                          ? "Free"
+                          : s.price !== null
+                          ? `$${s.price.toFixed(2)}`
+                          : s.status === "closed"
+                          ? "Closed"
+                          : "N/A"}
+                      </strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 3. Door-to-Door Metro */}
+            <div className={"tw-card" + (winnerKey === "metro" ? " is-winner" : "")}>
+              <div className="tw-head">
+                <div className="tw-title-row">
+                  <span className="tw-badge metro">DOOR-TO-DOOR METRO</span>
+                  <span className="tw-sub">
+                    {commute.metro.originStation.name} → {commute.metro.destStation.name}
+                  </span>
+                </div>
+                <div className="tw-metrics">
+                  <strong className="tw-time">{commute.metro.etaMin}m</strong>
+                  <span className="tw-cost">{"$" + commute.metro.totalCost.toFixed(2)}</span>
+                </div>
+              </div>
+
+              <div className="tw-legs">
+                <div className="tw-leg-row">
+                  <span>
+                    {commute.metro.accessMode === "walk" ? "🚶 Walk" : "🚗 Drive & park"} to{" "}
+                    <strong>{commute.metro.originStation.name}</strong>
+                  </span>
+                  <strong>
+                    {commute.metro.accessMin}m · {commute.metro.originAccessMiles} mi
+                  </strong>
+                </div>
+                <div className="tw-leg-row">
+                  <span>
+                    🚇 Metro ride ({commute.metro.railMin}m) + wait ({commute.metro.waitMin}m)
+                  </span>
                   <strong>
                     {commute.metro.nextTrain ? (
                       <span className="h2h-train-inline">
@@ -285,13 +373,27 @@ export default function ComparePanel({
                           : "Live"}
                       </span>
                     ) : (
-                      `~${commute.metro.waitMin ?? 6}m`
+                      `~${commute.metro.waitMin}m`
                     )}
                   </strong>
                 </div>
+                <div className="tw-leg-row">
+                  <span>
+                    🚶 Walk from <strong>{commute.metro.destStation.name}</strong>
+                  </span>
+                  <strong>
+                    {commute.metro.egressMin}m · {commute.metro.destWalkMiles} mi
+                  </strong>
+                </div>
               </div>
-              <div className="h2h-footnote">
-                {commute.metro.originStation.name} → {commute.metro.destStation.name}
+
+              <div className="tw-foot">
+                <span>
+                  {commute.metro.isPeak ? "Peak" : "Off-peak"} fare {"$" + commute.metro.fare.toFixed(2)}
+                </span>
+                <span>
+                  Parking {commute.metro.parkingFee > 0 ? `$${commute.metro.parkingFee.toFixed(2)}` : "$0"}
+                </span>
               </div>
             </div>
           </div>

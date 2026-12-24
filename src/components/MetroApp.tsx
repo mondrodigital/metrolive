@@ -353,12 +353,19 @@ export default function MetroApp() {
   const sceneRef = useRef<THREE.Scene | null>(null);
   const liveMotion = useRef<Map<string, LiveMotionState>>(new Map());
   const carBearingsRef = useRef<Map<string, number>>(new Map());
-  const rideCamRef = useRef<{ lon: number; lat: number; bearing: number; id: string | null }>({
+  const rideCamRef = useRef<{ lon: number; lat: number; bearing: number; pitch: number; zoom: number; id: string | null }>({
     lon: DEFAULT_CAMERA.center[0],
     lat: DEFAULT_CAMERA.center[1],
     bearing: DEFAULT_CAMERA.bearing,
+    pitch: 64,
+    zoom: 15.8,
     id: null,
   });
+  const [followAngle, setFollowAngle] = useState<"side" | "chase" | "top">("side");
+  const followAngleRef = useRef<"side" | "chase" | "top">("side");
+  useEffect(() => {
+    followAngleRef.current = followAngle;
+  }, [followAngle]);
 
   const [ready, setReady] = useState(false);
   const [clock, setClock] = useState("");
@@ -398,7 +405,7 @@ export default function MetroApp() {
   const [dirGroup, setDirGroup] = useState<"eb-nb" | "wb-sb">("eb-nb");
   const [tollHistory, setTollHistory] = useState<Record<string, TollSnapshot[]>>({});
   const [trafficData, setTrafficData] = useState<TrafficPayload | null>(null);
-  const [showCameras, setShowCameras] = useState(true);
+  const [showCameras, setShowCameras] = useState(false);
   const [showIncidents, setShowIncidents] = useState(true);
   const [selectedCamera, setSelectedCamera] = useState<TrafficCamera | null>(null);
   const [selectedIncident, setSelectedIncident] = useState<TrafficIncident | null>(null);
@@ -751,13 +758,25 @@ export default function MetroApp() {
     }
   }
 
-  async function fetchCommute(fromVal?: string, toVal?: string) {
+  async function fetchCommute(
+    fromVal?: string,
+    toVal?: string,
+    coords?: { fromLat?: number; fromLon?: number; toLat?: number; toLon?: number }
+  ) {
     const f = (fromVal ?? fromInput).trim() || "Fairfax, VA";
     const t = (toVal ?? toInput).trim() || "Downtown DC";
     setCommuteLoading(true);
     setCommuteError(null);
     try {
       const qs = new URLSearchParams({ from: f, to: t });
+      if (coords?.fromLat !== undefined && coords?.fromLon !== undefined) {
+        qs.set("fromLat", String(coords.fromLat));
+        qs.set("fromLon", String(coords.fromLon));
+      }
+      if (coords?.toLat !== undefined && coords?.toLon !== undefined) {
+        qs.set("toLat", String(coords.toLat));
+        qs.set("toLon", String(coords.toLon));
+      }
       const r = await fetch(`/api/commute?${qs.toString()}`, { cache: "no-store" });
       const json = await r.json();
       if (!r.ok) {
@@ -928,18 +947,29 @@ export default function MetroApp() {
 
     const routeSrc = map.getSource("commute-route") as maplibregl.GeoJSONSource | undefined;
     if (routeSrc) {
-      routeSrc.setData({
-        type: "FeatureCollection",
-        features: commuteData?.routeCoords?.length
-          ? [
-              {
-                type: "Feature",
-                properties: {},
-                geometry: { type: "LineString", coordinates: commuteData.routeCoords },
-              },
-            ]
-          : [],
-      });
+      const feats: Array<{ type: "Feature"; properties: Record<string, unknown>; geometry: { type: "LineString"; coordinates: [number, number][] } }> = [];
+      if (commuteData?.routeCoords?.length) {
+        feats.push({
+          type: "Feature",
+          properties: { kind: "drive" },
+          geometry: { type: "LineString", coordinates: commuteData.routeCoords },
+        });
+      }
+      if (viewMode === "compare" && commuteData?.metro?.accessCoords?.length) {
+        feats.push({
+          type: "Feature",
+          properties: { kind: "access" },
+          geometry: { type: "LineString", coordinates: commuteData.metro.accessCoords },
+        });
+      }
+      if (viewMode === "compare" && commuteData?.metro?.egressCoords?.length) {
+        feats.push({
+          type: "Feature",
+          properties: { kind: "egress" },
+          geometry: { type: "LineString", coordinates: commuteData.metro.egressCoords },
+        });
+      }
+      routeSrc.setData({ type: "FeatureCollection", features: feats });
     }
 
     const epSrc = map.getSource("commute-endpoints") as maplibregl.GeoJSONSource | undefined;
@@ -958,6 +988,26 @@ export default function MetroApp() {
                 properties: { color: "#38bdf8", kind: "to" },
                 geometry: { type: "Point", coordinates: [commuteData.to.lon, commuteData.to.lat] },
               },
+              ...(viewMode === "compare" && commuteData.metro?.originStation
+                ? [
+                    {
+                      type: "Feature" as const,
+                      properties: { color: "#f59e0b", kind: "orig-station" },
+                      geometry: {
+                        type: "Point" as const,
+                        coordinates: [commuteData.metro.originStation.lon, commuteData.metro.originStation.lat],
+                      },
+                    },
+                    {
+                      type: "Feature" as const,
+                      properties: { color: "#a855f7", kind: "dest-station" },
+                      geometry: {
+                        type: "Point" as const,
+                        coordinates: [commuteData.metro.destStation.lon, commuteData.metro.destStation.lat],
+                      },
+                    },
+                  ]
+                : []),
             ]
           : [],
       });
@@ -1021,6 +1071,12 @@ export default function MetroApp() {
 
       map.on("zoom", () => setZoom(map.getZoom()));
       map.on("pitch", () => setIs3D(map.getPitch() > 10));
+      map.on("dragstart", (ev) => {
+        if (ev.originalEvent && rideRef.current) setRideAlong(false);
+      });
+      map.on("rotatestart", (ev) => {
+        if (ev.originalEvent && rideRef.current) setRideAlong(false);
+      });
       map.on("dragstart", () => {
         if (orbitRef.current) setOrbiting(false);
       });
@@ -1063,22 +1119,42 @@ export default function MetroApp() {
           );
           if (train) {
             const cam = rideCamRef.current;
-            const alpha = 1 - Math.exp(-dt * 4.5);
+            const angleMode = followAngleRef.current;
+            // Side = cinematic 3/4 profile offset 60 deg off travel heading, low ~64 deg pitch, close zoom
+            const targetBearing =
+              angleMode === "side"
+                ? (train.bearing + 60) % 360
+                : angleMode === "chase"
+                ? train.bearing
+                : 0;
+            const targetPitch = angleMode === "side" ? 64 : angleMode === "chase" ? 60 : 14;
+            const targetZoom = angleMode === "side" ? 15.9 : angleMode === "chase" ? 15.6 : 15.0;
+            // Subtle forward lead (~30m) in side/chase mode so the train glides cleanly through frame
+            const leadM = angleMode === "top" ? 0 : 28;
+            const rad = (train.bearing * Math.PI) / 180;
+            const targetLat = train.lat + (Math.cos(rad) * leadM) / 111320;
+            const targetLon = train.lon + (Math.sin(rad) * leadM) / (111320 * Math.cos((train.lat * Math.PI) / 180));
+
+            const alpha = 1 - Math.exp(-dt * 4.2);
             if (cam.id !== train.id) {
-              cam.lon = train.lon;
-              cam.lat = train.lat;
-              cam.bearing = train.bearing;
+              cam.lon = targetLon;
+              cam.lat = targetLat;
+              cam.bearing = targetBearing;
+              cam.pitch = targetPitch;
+              cam.zoom = Math.max(mapRef.current.getZoom(), targetZoom);
               cam.id = train.id;
             } else {
-              cam.lon += (train.lon - cam.lon) * alpha;
-              cam.lat += (train.lat - cam.lat) * alpha;
-              cam.bearing = lerpAngle(cam.bearing, train.bearing, alpha);
+              cam.lon += (targetLon - cam.lon) * alpha;
+              cam.lat += (targetLat - cam.lat) * alpha;
+              cam.bearing = lerpAngle(cam.bearing, targetBearing, alpha);
+              cam.pitch += (targetPitch - cam.pitch) * alpha;
+              cam.zoom += (targetZoom - cam.zoom) * alpha;
             }
             mapRef.current.jumpTo({
               center: [cam.lon, cam.lat],
               bearing: cam.bearing,
-              pitch: 58,
-              zoom: Math.max(mapRef.current.getZoom(), 15.4),
+              pitch: cam.pitch,
+              zoom: cam.zoom,
             });
           }
         } else {
@@ -2593,10 +2669,12 @@ export default function MetroApp() {
     if (!map || !ready || (viewMode !== "tolls" && viewMode !== "compare") || !showCameras || !trafficData) return [];
     const w = map.getCanvas().clientWidth;
     const h = map.getCanvas().clientHeight;
-    const leftSafe = w > 680 ? 355 : 18;
-    const topSafe = w > 680 ? 48 : mobileCompact ? 112 : Math.round(h * 0.52);
-    const minSpacing = zoom >= 12.2 ? 52 : zoom >= 10.8 ? 68 : 96;
-    const maxPins = zoom >= 12.2 ? 22 : zoom >= 10.8 ? 14 : 9;
+    const isMobile = w <= 680;
+    const leftSafe = isMobile ? 22 : hudOpen ? 372 : 24;
+    const topSafe = isMobile ? 74 : 58;
+    const bottomSafe = isMobile ? (hudOpen ? Math.round(h * 0.44) : h - 108) : h - 86;
+    const minSpacing = isMobile ? 76 : zoom >= 12.2 ? 56 : zoom >= 10.8 ? 72 : 98;
+    const maxPins = isMobile ? 7 : zoom >= 12.2 ? 18 : zoom >= 10.8 ? 12 : 8;
     const placed: Array<{ x: number; y: number }> = [
       ...visibleTollPills.map((v) => ({ x: v.x, y: v.y })),
       ...visibleIncidentPins.map((v) => ({ x: v.x, y: v.y })),
@@ -2604,9 +2682,8 @@ export default function MetroApp() {
     const out: Array<{ camera: TrafficCamera; x: number; y: number }> = [];
     for (const cam of trafficData.cameras) {
       const p = map.project([cam.lon, cam.lat]);
-      if (p.x < leftSafe || p.x > w - 34 || p.y < topSafe || p.y > h - 86) continue;
-      // Avoid overlapping toll pills (wider horizontal footprint)
-      const hitsPill = visibleTollPills.some((tp) => Math.abs(tp.x - p.x) < 78 && Math.abs(tp.y - p.y) < 30);
+      if (p.x < leftSafe || p.x > w - 34 || p.y < topSafe || p.y > bottomSafe) continue;
+      const hitsPill = visibleTollPills.some((tp) => Math.abs(tp.x - p.x) < 82 && Math.abs(tp.y - p.y) < 34);
       if (hitsPill) continue;
       if (placed.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < minSpacing)) continue;
       placed.push({ x: p.x, y: p.y });
@@ -2615,7 +2692,7 @@ export default function MetroApp() {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, viewMode, showCameras, trafficData, visibleTollPills, visibleIncidentPins, mobileCompact, zoom, tick]);
+  }, [ready, viewMode, showCameras, trafficData, visibleTollPills, visibleIncidentPins, mobileCompact, hudOpen, zoom, tick]);
 
   const activeSparkKey = commuteData
     ? `route:${fromInput.trim().toLowerCase()}->${toInput.trim().toLowerCase()}`
@@ -2857,7 +2934,7 @@ export default function MetroApp() {
             toInput={toInput}
             onFromChange={setFromInput}
             onToChange={setToInput}
-            onSubmitRoute={(f, t) => fetchCommute(f, t)}
+            onSubmitRoute={(f, t, c) => fetchCommute(f, t, c)}
             onSwapRoute={() => {
               const nextF = toInput;
               const nextT = fromInput;
@@ -3302,6 +3379,25 @@ export default function MetroApp() {
                 >
                   Share
                 </button>
+              </div>
+
+              <div className="follow-angle-bar" role="group" aria-label="Train camera angle">
+                <span className="follow-angle-lbl">Camera</span>
+                <div className="follow-angle-pills">
+                  {(["side", "chase", "top"] as const).map((ang) => (
+                    <button
+                      key={ang}
+                      type="button"
+                      className={"follow-angle-btn" + (followAngle === ang && rideAlong ? " active" : "")}
+                      onClick={() => {
+                        setFollowAngle(ang);
+                        if (!rideAlong) setRideAlong(true);
+                      }}
+                    >
+                      {ang === "side" ? "Side" : ang === "chase" ? "Chase" : "Top"}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="detail-list">

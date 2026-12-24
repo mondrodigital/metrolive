@@ -6,6 +6,7 @@ import type { CorridorStatus, TollsPayload } from "@/lib/tolls-service";
 import type { CommutePayload } from "@/app/api/commute/route";
 import type { TrafficIncident, TrafficPayload } from "@/lib/traffic-service";
 import IncidentSummaryCard from "./IncidentSummaryCard";
+import TollHistoryChart from "./TollHistoryChart";
 import { LINE_META, type LineCode } from "@/lib/types";
 
 export interface TollSnapshot {
@@ -445,53 +446,8 @@ export function TollsPanel({
         </div>
       )}
 
-      {/* Upgraded Persistent 24h Toll Trend Chart */}
-      {chart && (
-        <div className="spark-card">
-          <div className="spark-head">
-            <span className="spark-title">{chartSeries.label}</span>
-            <span className={"trend-pill trend-" + chart.trend}>
-              {chart.trend === "rising"
-                ? "↑ Rising"
-                : chart.trend === "cooling"
-                ? "↓ Cooling"
-                : chart.trend === "steady"
-                ? "→ Steady"
-                : "Live tracking"}
-            </span>
-          </div>
-          <svg
-            className="spark-svg"
-            viewBox={`0 0 ${chart.W} ${chart.H}`}
-            preserveAspectRatio="none"
-          >
-            <defs>
-              <linearGradient id="sparkFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.34" />
-                <stop offset="100%" stopColor="#38bdf8" stopOpacity="0.0" />
-              </linearGradient>
-            </defs>
-            {chart.areaPath && <path d={chart.areaPath} fill="url(#sparkFill)" />}
-            {chart.count >= 2 && (
-              <path
-                d={chart.linePath}
-                fill="none"
-                stroke="#38bdf8"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            )}
-            <circle cx={chart.last.x} cy={chart.last.y} r="3.4" fill="#38bdf8" />
-            <circle cx={chart.last.x} cy={chart.last.y} r="6.5" fill="#38bdf8" fillOpacity="0.22" />
-          </svg>
-          <div className="spark-foot">
-            <span>Min ${chart.min.toFixed(2)}</span>
-            <span className="spark-now">Now ${chart.now.toFixed(2)}</span>
-            <span>Peak ${chart.max.toFixed(2)}</span>
-          </div>
-        </div>
-      )}
+      {/* Historical Peak & Time-of-Day Analytics (I-66 Inside + All Corridors) */}
+      <TollHistoryChart dirGroup={dirGroup} onFocusCorridor={onFocusCorridor} />
 
       {/* Interactive 4-Corridor Strip + Reversible Direction Indicator */}
       <div className="corridors-strip">

@@ -2984,3 +2984,537 @@ button.detail-row:hover {
     flex-shrink: 0;
   }
 }
+
+
+/* =====================================================================
+   METRO LIVE v6 — Peak Analytics, Address Picker, 3-Way Commute,
+   Side-Angle Train Cam & Mobile UI Layering Cleanup
+   ===================================================================== */
+
+/* Strict z-index hierarchy so map camera/incident pins NEVER bleed through HUD/sheets */
+.traffic-pin,
+.cam-pin,
+.incident-pin {
+  z-index: 8 !important;
+}
+.toll-pill,
+.train-pill {
+  z-index: 12 !important;
+}
+.hud-panel,
+.mobile-tolls-summary {
+  z-index: 42 !important;
+}
+.detail-card {
+  z-index: 44 !important;
+}
+.top-float-bar {
+  z-index: 46 !important;
+}
+.traffic-popover,
+.cam-player-modal {
+  z-index: 52 !important;
+}
+
+/* Follow-train cinematic angle switcher (Side | Chase | Top) */
+.follow-angle-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.follow-angle-lbl {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(148, 163, 184, 0.9);
+}
+.follow-angle-pills {
+  display: flex;
+  gap: 4px;
+}
+.follow-angle-btn {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.65);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.follow-angle-btn:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #f8fafc;
+}
+.follow-angle-btn.active {
+  background: linear-gradient(135deg, #0ea5e9, #38bdf8);
+  border-color: #38bdf8;
+  color: #041320;
+}
+
+/* Address Autocomplete Picker & Saved Home/Work Slots */
+.saved-slots-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.saved-slot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+  cursor: pointer;
+  max-width: 155px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.saved-slot-chip.ghost {
+  border-style: dashed;
+  color: #94a3b8;
+  background: rgba(15, 23, 42, 0.45);
+}
+.saved-slot-chip:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #fff;
+}
+.saved-slot-mini {
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #94a3b8;
+  cursor: pointer;
+}
+.saved-slot-mini:hover {
+  color: #e2e8f0;
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.addr-picker-wrap {
+  position: relative;
+}
+.addr-gps-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.65);
+  color: #38bdf8;
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.addr-gps-btn:hover {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: #38bdf8;
+}
+.addr-dropdown {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 65;
+  background: rgba(11, 18, 32, 0.98);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 12px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.addr-dd-empty {
+  padding: 10px 12px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+.addr-dd-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  background: transparent;
+  color: #f1f5f9;
+  text-align: left;
+  cursor: pointer;
+}
+.addr-dd-item:last-child {
+  border-bottom: none;
+}
+.addr-dd-item:hover {
+  background: rgba(56, 189, 248, 0.14);
+}
+.addr-kind-tag {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(51, 65, 85, 0.8);
+  color: #e2e8f0;
+}
+.addr-kind-tag.kind-station {
+  background: rgba(56, 189, 248, 0.22);
+  color: #38bdf8;
+}
+.addr-kind-tag.kind-preset {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+.addr-dd-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.addr-dd-text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.addr-dd-text small {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 3-Way Door-to-Door Comparison Cards */
+.threeway-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.tw-card {
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.tw-card.is-winner {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.12), rgba(15, 23, 42, 0.8));
+}
+.tw-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tw-title-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.tw-badge {
+  display: inline-block;
+  width: fit-content;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+.tw-badge.free {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+}
+.tw-badge.express {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+.tw-badge.metro {
+  background: rgba(56, 189, 248, 0.2);
+  color: #38bdf8;
+}
+.tw-sub {
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tw-metrics {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+}
+.tw-time {
+  font-size: 16px;
+  font-weight: 800;
+  color: #f8fafc;
+  line-height: 1.1;
+}
+.tw-cost {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+.tw-cost.ok {
+  color: #34d399;
+}
+.tw-segs,
+.tw-legs {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tw-seg-row,
+.tw-leg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+.tw-seg-row strong,
+.tw-leg-row strong {
+  color: #f8fafc;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.tw-foot {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(148, 163, 184, 0.1);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+/* Historical Peak & Time-of-Day Analytics Card */
+.history-peak-card {
+  padding: 11px 12px;
+}
+.hist-sub-meta {
+  font-size: 10.5px;
+  color: #94a3b8;
+  margin-top: 2px;
+}
+.hist-dir-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  white-space: nowrap;
+}
+.hist-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  margin: 8px 0;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.hist-tabs::-webkit-scrollbar {
+  display: none;
+}
+.hist-tab {
+  flex-shrink: 0;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(15, 23, 42, 0.65);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.hist-tab.active {
+  background: #38bdf8;
+  border-color: #38bdf8;
+  color: #041320;
+}
+.hist-peak-strip {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  margin-bottom: 8px;
+}
+.hist-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.hist-stat.right {
+  align-items: flex-end;
+  text-align: right;
+}
+.hist-stat-lbl {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+}
+.hist-stat-val {
+  font-size: 15px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+.hist-stat-sub {
+  font-size: 10px;
+  color: #94a3b8;
+}
+.hist-chart-wrap {
+  position: relative;
+}
+.hist-tooltip {
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(11, 18, 32, 0.95);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #f8fafc;
+  font-size: 10.5px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 4;
+}
+.hist-svg {
+  width: 100%;
+  height: 104px;
+  display: block;
+}
+.hist-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 10px;
+  color: #94a3b8;
+}
+.hist-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.hist-leg-line {
+  display: inline-block;
+  width: 14px;
+  height: 2px;
+}
+.hist-leg-line.live {
+  background: #38bdf8;
+}
+.hist-leg-line.typical {
+  border-top: 2px dashed rgba(245, 158, 11, 0.72);
+  height: 0;
+}
+.hist-metro-foot {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+.hist-metro-foot strong {
+  color: #e2e8f0;
+}
+
+/* Mobile Polish (390x844 iPhone viewport) */
+@media (max-width: 680px) {
+  .top-float-bar {
+    gap: 6px;
+    padding: 6px 8px;
+  }
+  .top-float-bar button {
+    min-height: 38px;
+  }
+  .hud-panel {
+    max-height: 54dvh !important;
+    border-top-left-radius: 18px !important;
+    border-top-right-radius: 18px !important;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .detail-card {
+    max-height: 46dvh;
+    overflow-y: auto;
+  }
+  .follow-angle-btn {
+    min-height: 32px;
+    padding: 5px 12px;
+  }
+  .hist-tab {
+    min-height: 32px;
+    padding: 5px 10px;
+  }
+  .addr-gps-btn,
+  .tolls-go-btn,
+  .tolls-swap-btn {
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 680px) {
+  .top-float-bar {
+    left: 8px !important;
+    right: 8px !important;
+    max-width: calc(100vw - 16px) !important;
+    gap: 4px !important;
+    padding: 5px 6px !important;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .top-float-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .float-brand-btn {
+    padding: 6px 8px !important;
+    font-size: 13px !important;
+  }
+  .mode-tab,
+  .top-float-bar button {
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+    font-size: 12px !important;
+    flex-shrink: 0;
+  }
+}
