@@ -727,8 +727,9 @@ export async function GET(request: Request) {
 
   const accessMin = accessLeg.minutes;
   const egressMin = egressLeg.minutes;
+  // Use the exact live "next train" minutes so the breakdown, badge and total all agree
   const waitMin =
-    nextTrain?.minutes !== null && nextTrain?.minutes !== undefined ? Math.min(12, nextTrain.minutes) : 6;
+    nextTrain?.minutes !== null && nextTrain?.minutes !== undefined ? nextTrain.minutes : 6;
   const metroTotalMin = accessMin + waitMin + railMin + egressMin;
 
   // WMATA commuter station parking fee (free on weekends, $4.95 weekday at suburban garages when driving to station)
@@ -768,17 +769,17 @@ export async function GET(request: Request) {
   ) {
     winner = "metro";
     winnerLabel = "Door-to-Door Metro";
-    winnerReason = `${metroTotalMin} min total · ${totalCost.toFixed(2)} (${origSt.station.name} → ${destSt.station.name})`;
+    winnerReason = `${metroTotalMin} min total · $${totalCost.toFixed(2)} (${origSt.station.name} → ${destSt.station.name})`;
   } else if (hasActiveToll && (verdict === "Worth it" || (timeSavedMin >= 8 && (totalToll ?? 99) <= 14))) {
     winner = "express";
     winnerLabel = "Express Lanes";
-    winnerReason = `${expressEtaMin} min (saves ${timeSavedMin}m) · ${(totalToll ?? 0).toFixed(2)} live toll`;
+    winnerReason = `${expressEtaMin} min (saves ${timeSavedMin}m) · $${(totalToll ?? 0).toFixed(2)} live toll`;
   } else {
     winner = "free-drive";
     winnerLabel = "Free Drive";
     winnerReason =
       totalToll && totalToll > 0
-        ? `${freeEtaMin} min · skip ${totalToll.toFixed(2)} toll (only saves ${timeSavedMin}m)`
+        ? `${freeEtaMin} min · skip $${totalToll.toFixed(2)} toll (only saves ${timeSavedMin}m)`
         : `${freeEtaMin} min door-to-door · $0 toll`;
   }
 

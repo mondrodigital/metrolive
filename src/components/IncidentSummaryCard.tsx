@@ -6,31 +6,46 @@ import type { IncidentSummary, TrafficIncident } from "@/lib/traffic-service";
 interface IncidentSummaryCardProps {
   summary: IncidentSummary | undefined;
   onSelectIncident?: (inc: TrafficIncident) => void;
+  /** Compare mode: render as one sleek single-line bar that expands on tap. */
+  compactCollapsible?: boolean;
 }
 
 export default function IncidentSummaryCard({
   summary,
   onSelectIncident,
+  compactCollapsible = false,
 }: IncidentSummaryCardProps) {
   const [showMinor, setShowMinor] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   if (!summary) return null;
 
-  return (
-    <div className="inc-summary-card">
-      <div className="inc-summary-head">
-        <span className="inc-summary-kicker">ROAD CONDITIONS</span>
-        <span
-          className={
-            "inc-summary-badge " +
-            (summary.highImpactCount > 0 ? "has-major" : "all-clear")
-          }
-        >
-          {summary.highImpactCount > 0
-            ? `${summary.highImpactCount} Key Alert${summary.highImpactCount > 1 ? "s" : ""}`
-            : "Corridors Clear"}
-        </span>
-      </div>
+  const majorCorridors = summary.corridors.filter((c) => c.highCount > 0).map((c) => c.corridor);
+  const minorCount = summary.minorCount ?? summary.minorIncidents.length;
+  let barText: string;
+  if (summary.highImpactCount > 0) {
+    const corr = majorCorridors.length > 0 ? ` (${majorCorridors.slice(0, 3).join(", ")})` : "";
+    barText = `${summary.highImpactCount} major delay${summary.highImpactCount > 1 ? "s" : ""}${corr}`;
+    if (minorCount > 0) barText += ` · ${minorCount} minor`;
+  } else if (minorCount > 0) {
+    barText = `Roads clear · ${minorCount} minor advisor${minorCount > 1 ? "ies" : "y"}`;
+  } else {
+    barText = "Roads clear";
+  }
+  const hasMajor = summary.highImpactCount > 0;
+
+  const body = (
+    <>
+      {!compactCollapsible && (
+        <div className="inc-summary-head">
+          <span className="inc-summary-kicker">ROAD CONDITIONS</span>
+          <span className={"inc-summary-badge " + (hasMajor ? "has-major" : "all-clear")}>
+            {hasMajor
+              ? `${summary.highImpactCount} Key Alert${summary.highImpactCount > 1 ? "s" : ""}`
+              : "Corridors Clear"}
+          </span>
+        </div>
+      )}
 
       <div className="inc-summary-headline">{summary.headline}</div>
 
@@ -110,6 +125,32 @@ export default function IncidentSummaryCard({
           )}
         </div>
       )}
+    </>
+  );
+
+  if (!compactCollapsible) {
+    return <div className="inc-summary-card">{body}</div>;
+  }
+
+  return (
+    <div className={"inc-summary-card inc-compact" + (expanded ? " is-open" : "")}>
+      <button
+        type="button"
+        className="inc-compact-bar"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <span className={"inc-compact-icon " + (hasMajor ? "warn" : "ok")} aria-hidden="true">
+          {hasMajor ? "⚠" : "✓"}
+        </span>
+        <span className="inc-compact-text">{barText}</span>
+        <span className="cv-chev" aria-hidden="true">
+          ▾
+        </span>
+      </button>
+      <div className="cv-opt-detail" aria-hidden={!expanded}>
+        <div className="cv-opt-detail-inner inc-compact-body">{body}</div>
+      </div>
     </div>
   );
 }
