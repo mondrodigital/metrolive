@@ -24,8 +24,18 @@ const TERMINALS: Record<LineCode, [string, string]> = {
   GR: ["Branch Ave", "Greenbelt"],
 };
 
+interface WmataTrainPosition {
+  TrainId?: string;
+  TrainNumber?: string;
+  CarCount?: number;
+  DirectionNum?: number;
+  LineCode?: string | null;
+  ServiceType?: string;
+}
+
 let cache: { at: number; payload: LivePayload } | null = null;
 let alertsCache: { at: number; alerts: ServiceAlert[] } | null = null;
+let trainPosCache: { at: number; byId: Map<string, WmataTrainPosition>; byNum: Map<string, WmataTrainPosition> } | null = null;
 
 function simulated(reason: string, alerts: ServiceAlert[] = []): LivePayload {
   return {
@@ -35,6 +45,21 @@ function simulated(reason: string, alerts: ServiceAlert[] = []): LivePayload {
     alerts,
     reason,
   };
+}
+
+function cleanTrainNumber(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  const s = String(raw).trim();
+  if (!s || s === "000" || /^0+$/.test(s)) return undefined;
+  return s;
+}
+
+function parsePlateCarCount(plate: string | null | undefined): number | undefined {
+  if (!plate) return undefined;
+  const m = String(plate).trim().match(/^([2468])_/);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 2 && n <= 8 ? n : undefined;
 }
 
 async function fetchServiceAlerts(key: string): Promise<ServiceAlert[]> {
@@ -79,14 +104,50 @@ async function fetchServiceAlerts(key: string): Promise<ServiceAlert[]> {
   }
 }
 
+async function fetchTrainPositions(
+  key: string,
+): Promise<{ byId: Map<string, WmataTrainPosition>; byNum: Map<string, WmataTrainPosition> }> {
+  if (trainPosCache && Date.now() - trainPosCache.at < 5_000) {
+    return { byId: trainPosCache.byId, byNum: trainPosCache.byNum };
+  }
+  try {
+    const res = await fetch(
+      "https://api.wmata.com/TrainPositions/TrainPositions?contentType=json",
+      {
+        headers: { api_key: key },
+        cache: "no-store",
+      },
+    );
+    if (!res.ok) {
+      return trainPosCache
+        ? { byId: trainPosCache.byId, byNum: trainPosCache.byNum }
+        : { byId: new Map(), byNum: new Map() };
+    }
+    const json = (await res.json()) as { TrainPositions?: WmataTrainPosition[] };
+    const byId = new Map<string, WmataTrainPosition>();
+    const byNum = new Map<string, WmataTrainPosition>();
+    for (const tp of json.TrainPositions || []) {
+      if (tp.TrainId) byId.set(String(tp.TrainId).trim(), tp);
+      const num = cleanTrainNumber(tp.TrainNumber);
+      if (num) byNum.set(num, tp);
+    }
+    trainPosCache = { at: Date.now(), byId, byNum };
+    return { byId, byNum };
+  } catch {
+    return trainPosCache
+      ? { byId: trainPosCache.byId, byNum: trainPosCache.byNum }
+      : { byId: new Map(), byNum: new Map() };
+  }
+}
+
 async function fetchVehiclePositions(key: string): Promise<LiveTrain[]> {
-  const response = await fetch(
-    "https://api.wmata.com/gtfs/rail-gtfsrt-vehiclepositions.pb",
-    {
+  const [response, tpMaps] = await Promise.all([
+    fetch("https://api.wmata.com/gtfs/rail-gtfsrt-vehiclepositions.pb", {
       headers: { api_key: key },
       cache: "no-store",
-    },
-  );
+    }),
+    fetchTrainPositions(key),
+  ]);
   if (!response.ok) {
     throw new Error(`vehicle positions ${response.status}`);
   }
@@ -103,14 +164,28 @@ async function fetchVehiclePositions(key: string): Promise<LiveTrain[]> {
     const lon = vehicle.position.longitude;
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
     const dir = vehicle.trip?.directionId === 1 ? -1 : 1;
+
+    const vehId = String(vehicle.vehicle?.id || entity.id || "").trim();
+    const gtfsLabel = cleanTrainNumber(vehicle.vehicle?.label);
+    const tp = tpMaps.byId.get(vehId) || (gtfsLabel ? tpMaps.byNum.get(gtfsLabel) : undefined);
+
+    const trainNumber = cleanTrainNumber(tp?.TrainNumber) || gtfsLabel;
+    const tpCars =
+      typeof tp?.CarCount === "number" && tp.CarCount >= 2 && tp.CarCount <= 8
+        ? tp.CarCount
+        : undefined;
+    const cars = tpCars ?? parsePlateCarCount(vehicle.vehicle?.licensePlate) ?? 8;
+
     trains.push({
-      id: vehicle.vehicle?.id || entity.id,
+      id: vehId || entity.id,
+      trainNumber,
       line,
       lat,
       lon,
       destination: dir === 1 ? TERMINALS[line][1] : TERMINALS[line][0],
-      cars: 8,
+      cars,
       direction: dir,
+      serviceType: tp?.ServiceType || undefined,
     });
   }
   return trains;

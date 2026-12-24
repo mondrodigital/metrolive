@@ -4,6 +4,8 @@ import { LINE_ORDER } from "./types";
 
 export interface SimTrain {
   id: string;
+  trainNumber?: string;
+  serviceType?: string;
   line: LineCode;
   direction: 1 | -1;
   dist: number;

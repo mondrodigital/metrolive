@@ -16,6 +16,14 @@ import {
 } from "@/lib/geo";
 import { Simulator, type SimTrain } from "@/lib/sim";
 import {
+  CAR_GAP,
+  CAR_LEN,
+  DEFAULT_CAR_COUNT,
+  TRAIN_RAIL_ALT_M,
+  VIVID_LINE_COLOR,
+  makeCar,
+} from "@/lib/train-model";
+import {
   TollsPanel,
   heatColor,
   formatPrice,
@@ -67,34 +75,9 @@ interface LiveMotionState {
   direction: 1 | -1;
   destination: string;
   cars: number;
+  trainNumber?: string;
+  serviceType?: string;
 }
-
-const VIVID_LINE_COLOR: Record<LineCode, string> = {
-  RD: "#f03e4d",
-  OR: "#ff8c1a",
-  SV: "#dce4ee",
-  BL: "#1e9bff",
-  YL: "#ffd426",
-  GR: "#16c47f",
-};
-
-const ROOF_LINE_COLOR: Record<LineCode, string> = {
-  RD: "#ff6b78",
-  OR: "#ffaa4c",
-  SV: "#f8fafc",
-  BL: "#54b4ff",
-  YL: "#ffe366",
-  GR: "#4ade9e",
-};
-
-const SIDE_LINE_COLOR: Record<LineCode, string> = {
-  RD: "#d92b3a",
-  OR: "#e67300",
-  SV: "#c7d2e0",
-  BL: "#0d84e8",
-  YL: "#eab308",
-  GR: "#0ea669",
-};
 
 const LINE_LETTER: Record<LineCode, string> = {
   RD: "R",
@@ -115,12 +98,7 @@ const TOLLS_CAMERA = {
   bearing: -6,
 };
 
-// Typical WMATA 8-car subway train (~134m total length, articulated car-by-car along curves)
-const CAR_COUNT = 8;
-const CAR_LEN = 15.5;
-const CAR_GAP = 1.4;
-const CAR_W = 3.5;
-const CAR_H = 3.65;
+// Car dimensions & 7000-series 3D model live in @/lib/train-model
 
 /** Natural proportions up close (1.12x at z>=15.8), gently scaled up at overview so trains pop from a distance. */
 function trainScaleFactor(z: number): number {
@@ -163,195 +141,6 @@ function clampFollowZoom(z: number): number {
 function lerpAngle(current: number, target: number, alpha: number): number {
   let diff = ((target - current + 540) % 360) - 180;
   return (current + diff * alpha + 360) % 360;
-}
-
-interface SolidCarMaterials {
-  lower: THREE.MeshBasicMaterial;
-  windows: THREE.MeshBasicMaterial;
-  roof: THREE.MeshBasicMaterial;
-  whiteTrim: THREE.MeshBasicMaterial;
-  coupler: THREE.MeshBasicMaterial;
-  headlight: THREE.MeshBasicMaterial;
-  taillight: THREE.MeshBasicMaterial;
-  trail: THREE.MeshBasicMaterial;
-}
-
-const solidMatCache = new Map<LineCode, SolidCarMaterials>();
-
-function getSolidCarMaterials(lineCode: LineCode): SolidCarMaterials {
-  const cached = solidMatCache.get(lineCode);
-  if (cached) return cached;
-  const set: SolidCarMaterials = {
-    lower: new THREE.MeshBasicMaterial({
-      color: SIDE_LINE_COLOR[lineCode],
-      side: THREE.DoubleSide,
-    }),
-    windows: new THREE.MeshBasicMaterial({
-      color: "#141c26",
-      side: THREE.DoubleSide,
-    }),
-    roof: new THREE.MeshBasicMaterial({
-      color: ROOF_LINE_COLOR[lineCode],
-      side: THREE.DoubleSide,
-    }),
-    whiteTrim: new THREE.MeshBasicMaterial({
-      color: lineCode === "SV" ? "#475569" : "#f8fafc",
-      side: THREE.DoubleSide,
-    }),
-    coupler: new THREE.MeshBasicMaterial({
-      color: "#1e2631",
-      side: THREE.DoubleSide,
-    }),
-    headlight: new THREE.MeshBasicMaterial({
-      color: "#fffbe0",
-      side: THREE.DoubleSide,
-    }),
-    taillight: new THREE.MeshBasicMaterial({
-      color: "#ff2d20",
-      side: THREE.DoubleSide,
-    }),
-    trail: new THREE.MeshBasicMaterial({
-      color: VIVID_LINE_COLOR[lineCode],
-      transparent: true,
-      opacity: 0.32,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    }),
-  };
-  solidMatCache.set(lineCode, set);
-  return set;
-}
-
-/**
- * Bright, vivid line-colored 3D subway railcar built natively in local meter frame:
- * +X = Right (East), +Y = Forward (North at heading 0), +Z = Up.
- * Every tier occupies a strictly disjoint Z band (zero overlapping faces = zero Z-fighting,
- * pure MeshBasicMaterial = never turns black on any GPU or shared WebGL context!).
- */
-/** Trains ride on the rail surface (meters above ground). */
-const TRAIN_RAIL_ALT_M = 0.15;
-
-let shadowMat: THREE.MeshBasicMaterial | null = null;
-function trainShadowMaterial(): THREE.MeshBasicMaterial {
-  if (shadowMat) return shadowMat;
-  const size = 64;
-  const data = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const nx = (x + 0.5) / size * 2 - 1;
-      const ny = (y + 0.5) / size * 2 - 1;
-      // Rounded-rectangle falloff
-      const d = Math.pow(Math.abs(nx), 4) + Math.pow(Math.abs(ny), 6);
-      const a = Math.max(0, Math.min(1, (1 - d) * 2.2));
-      const i = (y * size + x) * 4;
-      data[i] = 8;
-      data[i + 1] = 12;
-      data[i + 2] = 20;
-      data[i + 3] = Math.round(a * 150);
-    }
-  }
-  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
-  tex.needsUpdate = true;
-  shadowMat = new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  return shadowMat;
-}
-
-function makeCar(
-  lineCode: LineCode,
-  kind: "front" | "middle" | "rear" | "single",
-): THREE.Group {
-  const car = new THREE.Group();
-  const mats = getSolidCarMaterials(lineCode);
-  const L = CAR_LEN;
-  const W = CAR_W;
-
-  // Ground contact shadow: soft dark pad hugging the rails so the car reads as planted on the track
-  const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(W * 1.35, L * 1.04),
-    trainShadowMaterial(),
-  );
-  shadow.position.z = 0.06;
-  car.add(shadow);
-
-  // Undercarriage / bogie band (z: 0.0 -> 0.32) connecting body to rails
-  const skirt = new THREE.Mesh(new THREE.BoxGeometry(W * 0.86, L * 0.96, 0.32), mats.coupler);
-  skirt.position.z = 0.16;
-  car.add(skirt);
-
-  // Tier 1 (z: 0.30 -> 1.65): Vivid line-colored lower body
-  const lower = new THREE.Mesh(new THREE.BoxGeometry(W, L, 1.35), mats.lower);
-  lower.position.z = 0.3 + 1.35 / 2;
-  car.add(lower);
-
-  // Tier 2 (z: 1.68 -> 2.68): Sleek dark window band (strictly above Tier 1, slightly inset so body reads crisply)
-  const winBand = new THREE.Mesh(
-    new THREE.BoxGeometry(W * 0.94, L * 0.94, 1.0),
-    mats.windows,
-  );
-  winBand.position.z = 1.68 + 0.5;
-  car.add(winBand);
-
-  // Tier 3 (z: 2.71 -> 3.45): Bright roof-tinted line-colored upper crown (strictly above Tier 2)
-  const roof = new THREE.Mesh(new THREE.BoxGeometry(W, L, 0.74), mats.roof);
-  roof.position.z = 2.71 + 0.37;
-  car.add(roof);
-
-  // Tier 4 (z: 3.48 -> 3.68): Crisp white (or slate on Silver line) roof-edge outline frame (strictly above Tier 3)
-  const railZ = 3.58;
-  const railH = 0.2;
-  for (const s of [-1, 1]) {
-    const sideRail = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, L - 0.1, railH),
-      mats.whiteTrim,
-    );
-    sideRail.position.set(s * (W / 2 - 0.14), 0, railZ);
-    car.add(sideRail);
-  }
-  for (const e of [-1, 1]) {
-    const endRail = new THREE.Mesh(
-      new THREE.BoxGeometry(W - 0.56, 0.24, railH),
-      mats.whiteTrim,
-    );
-    endRail.position.set(0, e * (L / 2 - 0.14), railZ);
-    car.add(endRail);
-  }
-
-  // Front headlights (+Y end of lead car)
-  if (kind === "front" || kind === "single") {
-    for (const s of [-1, 1]) {
-      const head = new THREE.Mesh(
-        new THREE.BoxGeometry(0.55, 0.35, 0.45),
-        mats.headlight,
-      );
-      head.position.set(s * (W * 0.28), L / 2 + 0.2, 1.15);
-      car.add(head);
-    }
-  }
-
-  // Rear taillights + translucent motion trail (-Y end of rear car)
-  if (kind === "rear" || kind === "single") {
-    for (const s of [-1, 1]) {
-      const tail = new THREE.Mesh(
-        new THREE.BoxGeometry(0.5, 0.3, 0.4),
-        mats.taillight,
-      );
-      tail.position.set(s * (W * 0.28), -L / 2 - 0.18, 1.15);
-      car.add(tail);
-    }
-    const trail = new THREE.Mesh(
-      new THREE.PlaneGeometry(W * 0.72, 18.0),
-      mats.trail,
-    );
-    trail.position.set(0, -L / 2 - 10.2, 0.5);
-    car.add(trail);
-  }
-
-  return car;
 }
 
 function formatEasternDate(date = new Date()): string {
@@ -540,7 +329,30 @@ export default function MetroApp() {
   const results = useMemo(() => {
     const net = networkRef.current;
     if (!net || query.trim().length < 1) return [];
-    const q = query.trim().toLowerCase();
+    const rawQ = query.trim();
+    const q = rawQ.toLowerCase();
+    const numQ = q.replace(/^#/, "").trim();
+    const trainQueryPriority = rawQ.startsWith("#") || /^\d+$/.test(numQ);
+
+    const trainHits = trainsRef.current
+      .filter((t) => {
+        const tn = (t.trainNumber || "").toLowerCase();
+        const id = t.id.toLowerCase();
+        const lineName = LINE_META[t.line].name.toLowerCase();
+        if (rawQ === "#") return Boolean(t.trainNumber);
+        if (numQ && tn && (tn === numQ || tn.includes(numQ))) return true;
+        if (numQ && /^d+$/.test(numQ) && id === numQ) return true;
+        if (tn && `${lineName} #${tn}`.includes(q)) return true;
+        if (tn && `${lineName} ${tn}`.includes(q)) return true;
+        return false;
+      })
+      .slice(0, 5)
+      .map((t) => ({
+        kind: "train" as const,
+        label: `${LINE_META[t.line].name}${t.trainNumber ? ` #${t.trainNumber}` : ""}`,
+        train: t,
+      }));
+
     const stations = net.stations
       .filter(
         (s) =>
@@ -573,8 +385,11 @@ export default function MetroApp() {
         seen.add(stationKey);
         return true;
       });
-    return [...stations, ...hoods].slice(0, 8);
-  }, [query, ready]);
+    return (trainQueryPriority
+      ? [...trainHits, ...stations, ...hoods]
+      : [...stations, ...trainHits, ...hoods]
+    ).slice(0, 8);
+  }, [query, ready, tick]);
 
   useEffect(() => {
     const updateClock = () => {
@@ -704,7 +519,9 @@ export default function MetroApp() {
       }
     }
     if (pending.train && trainsRef.current.length > 0) {
-      const tr = trainsRef.current.find((t) => t.id === pending.train);
+      const tr = trainsRef.current.find(
+        (t) => t.id === pending.train || t.trainNumber === pending.train,
+      );
       if (tr) {
         setSelectedId(tr.id);
         setStationFocus(null);
@@ -1481,6 +1298,8 @@ export default function MetroApp() {
                 direction: train.direction,
                 destination: train.destination,
                 cars: train.cars,
+                trainNumber: train.trainNumber,
+                serviceType: train.serviceType,
               });
               continue;
             }
@@ -1527,6 +1346,8 @@ export default function MetroApp() {
               direction: train.direction,
               destination: train.destination,
               cars: train.cars,
+              trainNumber: train.trainNumber,
+              serviceType: train.serviceType,
             });
           } else {
             nextMap.set(train.id, {
@@ -1542,6 +1363,8 @@ export default function MetroApp() {
               direction: train.direction,
               destination: train.destination,
               cars: train.cars,
+              trainNumber: train.trainNumber,
+              serviceType: train.serviceType,
             });
           }
         }
@@ -1630,6 +1453,8 @@ export default function MetroApp() {
 
       nextTrains.push({
         id,
+        trainNumber: st.trainNumber,
+        serviceType: st.serviceType,
         line: st.line,
         direction: dir,
         dist: st.dist,
@@ -2355,18 +2180,19 @@ export default function MetroApp() {
       if (!filtersRef.current[train.line]) continue;
       const line = net.lines[train.line];
       if (!line) continue;
-      const meshKey = train.id + ":" + train.line;
+      const carCount = Math.max(2, Math.min(8, Math.round(train.cars || DEFAULT_CAR_COUNT)));
+      const meshKey = train.id + ":" + train.line + ":" + carCount;
       seen.add(meshKey);
       let cars = meshesRef.current.get(meshKey);
       if (!cars) {
         cars = [];
-        for (let i = 0; i < CAR_COUNT; i++) {
+        for (let i = 0; i < carCount; i++) {
           const kind =
-            (CAR_COUNT as number) === 1
+            carCount === 1
               ? "single"
               : i === 0
                 ? "front"
-                : i === CAR_COUNT - 1
+                : i === carCount - 1
                   ? "rear"
                   : "middle";
           const car = makeCar(train.line, kind);
@@ -2431,7 +2257,7 @@ export default function MetroApp() {
       if (!seen.has(key)) {
         for (const car of cars) scene.remove(car);
         meshesRef.current.delete(key);
-        for (let i = 0; i < CAR_COUNT; i++) {
+        for (let i = 0; i < cars.length; i++) {
           carBearingsRef.current.delete(key + ":" + i);
         }
       }
@@ -3122,7 +2948,8 @@ export default function MetroApp() {
             {LINE_LETTER[selected.line]}
           </span>
           <span className="following-text">
-            Following {LINE_META[selected.line].name} → {selected.destination}
+            Following {LINE_META[selected.line].name}
+            {selected.trainNumber ? ` #${selected.trainNumber}` : ""} → {selected.destination}
           </span>
           <button
             type="button"
@@ -3277,7 +3104,7 @@ export default function MetroApp() {
           <input
             ref={searchInputRef}
             className="search-input"
-            placeholder="Station or neighborhood"
+            placeholder="Station, neighborhood, or train #"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -3285,41 +3112,74 @@ export default function MetroApp() {
 
           {results.length > 0 && (
             <div className="search-results">
-              {results.map((item) => (
-                <button
-                  key={item.kind + "-" + item.label}
-                  className="search-result-btn"
-                  onClick={() => {
-                    setQuery("");
-                    setStationFocus(item.station);
-                    setSelectedId(null);
-                    flyTo(item.station.lon, item.station.lat, true);
-                  }}
-                >
-                  <span>
-                    {item.label}
-                    {item.label !== item.station.name && (
+              {results.map((item) =>
+                item.kind === "train" ? (
+                  <button
+                    key={"train-" + item.train.id}
+                    className="search-result-btn"
+                    onClick={() => {
+                      setQuery("");
+                      setOrbiting(false);
+                      setStationFocus(null);
+                      setSelectedId(item.train.id);
+                      setRideAlong(true);
+                      flyTo(item.train.lon, item.train.lat, true);
+                    }}
+                  >
+                    <span>
+                      {item.label}
                       <span className="search-result-sub">
-                        · {item.station.name}
+                        · → {item.train.destination} ({item.train.cars}-car)
                       </span>
-                    )}
-                  </span>
-                  <span className="station-marker-badges">
-                    {item.station.lineCodes.map((c) => (
+                    </span>
+                    <span className="station-marker-badges">
                       <span
-                        key={c}
                         className="mini-badge"
                         style={{
-                          background: VIVID_LINE_COLOR[c],
-                          color: LINE_META[c].text,
+                          background: VIVID_LINE_COLOR[item.train.line],
+                          color: LINE_META[item.train.line].text,
                         }}
                       >
-                        {LINE_LETTER[c]}
+                        {LINE_LETTER[item.train.line]}
                       </span>
-                    ))}
-                  </span>
-                </button>
-              ))}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    key={item.kind + "-" + item.label}
+                    className="search-result-btn"
+                    onClick={() => {
+                      setQuery("");
+                      setStationFocus(item.station);
+                      setSelectedId(null);
+                      flyTo(item.station.lon, item.station.lat, true);
+                    }}
+                  >
+                    <span>
+                      {item.label}
+                      {item.label !== item.station.name && (
+                        <span className="search-result-sub">
+                          · {item.station.name}
+                        </span>
+                      )}
+                    </span>
+                    <span className="station-marker-badges">
+                      {item.station.lineCodes.map((c) => (
+                        <span
+                          key={c}
+                          className="mini-badge"
+                          style={{
+                            background: VIVID_LINE_COLOR[c],
+                            color: LINE_META[c].text,
+                          }}
+                        >
+                          {LINE_LETTER[c]}
+                        </span>
+                      ))}
+                    </span>
+                  </button>
+                ),
+              )}
             </div>
           )}
         </div>
@@ -3587,6 +3447,7 @@ export default function MetroApp() {
             {LINE_LETTER[train.line]}
           </span>
           <span>
+            {train.trainNumber ? `#${train.trainNumber} · ` : ""}
             {train.status === "Boarding"
               ? "At " + train.nextName
               : train.nextName}
@@ -3616,7 +3477,9 @@ export default function MetroApp() {
                   </span>
                   <div>
                     <h3 className="detail-title">
-                      {LINE_META[selected.line].name} to {selected.destination}
+                      {LINE_META[selected.line].name}
+                      {selected.trainNumber ? ` #${selected.trainNumber}` : ""} to{" "}
+                      {selected.destination}
                     </h3>
                     <p className="detail-sub">
                       {selected.status} · {selected.cars}-car train ·{" "}

@@ -50,12 +50,14 @@ export interface Network {
 
 export interface LiveTrain {
   id: string;
+  trainNumber?: string;
   line: LineCode;
   lat: number;
   lon: number;
   destination: string;
   cars: number;
   direction: 1 | -1;
+  serviceType?: string;
 }
 
 export interface ServiceAlert {
