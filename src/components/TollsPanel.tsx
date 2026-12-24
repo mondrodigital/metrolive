@@ -93,7 +93,7 @@ export function TollsPanel({
     []
   );
 
-  // Merge server-side Cloudflare KV 24h corridor history with client route snapshots
+  // Merge server-side Supabase Postgres 24h corridor history with client route snapshots
   const chartSeries = useMemo(() => {
     const kvPoints = tolls?.history || [];
     const primarySeg = commute?.express.segments.find((s) => s.status === "tolling") || commute?.express.segments[0];
@@ -124,7 +124,7 @@ export function TollsPanel({
       label = sparklineLabel;
     }
 
-    return { series, label, fromKv: kvPoints.length >= 2 && tolls?.historySource === "cloudflare-kv" };
+    return { series, label, fromKv: kvPoints.length >= 2 && tolls?.historySource === "supabase-postgres" };
   }, [tolls, commute, dirGroup, history, sparklineLabel]);
 
   // Build smooth SVG area + line chart

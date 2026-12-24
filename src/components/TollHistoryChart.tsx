@@ -195,7 +195,7 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
         <div>
           <span className="spark-title">Peak &amp; Time-of-Day History</span>
           <div className="hist-sub-meta">
-            {analytics?.cronActive ? "5m cron active" : "Live tracking"} ·{" "}
+            {analytics?.cronActive ? "5m cron · Supabase SQL" : "Live tracking"} ·{" "}
             <strong>{data?.loggedCount ?? 0}</strong> logged live
             {analytics?.daysLogged ? ` · ${analytics.daysLogged}d dataset` : ""}
           </div>

@@ -1,17 +1,14 @@
 // Metro Live 5-Minute Background Historical Toll & Metro Logger
-// Runs via Cloudflare Cron Trigger (*/5 * * * *) and writes to shared TOLL_HISTORY_KV.
-
-interface KVNamespace {
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
-}
+// Runs via Cloudflare Cron Trigger (*/5 * * * *) and writes directly to Supabase Postgres.
 
 interface Fetcher {
   fetch(input: string | Request): Promise<Response>;
 }
 
 interface Env {
-  TOLL_HISTORY_KV: KVNamespace;
+  SUPABASE_URL: string;
+  SUPABASE_KEY: string;
+  INGEST_SECRET: string;
   METRO_LIVE?: Fetcher;
 }
 
@@ -40,35 +37,15 @@ interface TollHistoryPoint {
   source?: "cron" | "request";
 }
 
-interface HourMetric {
-  sum: number;
-  max: number;
-  n: number;
-}
-
-interface HourlyBucket {
-  count: number;
-  i66InEB: HourMetric;
-  i66InWB: HourMetric;
-  i66OutEB: HourMetric;
-  i66OutWB: HourMetric;
-  i495NB: HourMetric;
-  i495SB: HourMetric;
-  i395: HourMetric;
-  i95: HourMetric;
-}
-
-interface HourlyStats {
-  updatedAt: string;
-  totalSamples: number;
-  daysLogged: string[];
-  byHour: Record<string, HourlyBucket>;
-}
-
-const HISTORY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const KV_24H_KEY = "history:24h";
-const KV_HOURLY_KEY = "hourly-stats";
-const DAILY_TTL_SEC = 35 * 24 * 60 * 60; // 35 days
+const DOW_MAP: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
 
 function getEasternParts(now = new Date()) {
   const fmt = new Intl.DateTimeFormat("en-US", {
@@ -83,6 +60,7 @@ function getEasternParts(now = new Date()) {
   });
   const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
   const weekday = parts.weekday || "Mon";
+  const dow = DOW_MAP[weekday] ?? 1;
   const isWeekday = !["Sat", "Sun"].includes(weekday);
   const hour = Number(parts.hour || 0) % 24;
   const minute = Number(parts.minute || 0);
@@ -92,7 +70,7 @@ function getEasternParts(now = new Date()) {
   const h12 = hour % 12 === 0 ? 12 : hour % 12;
   const ampm = hour >= 12 ? "PM" : "AM";
   const timePicked = `${String(h12).padStart(2, "0")}:${String(minute).padStart(2, "0")} ${ampm}`;
-  return { weekday, isWeekday, hour, minute, mins, datePicked, isoDate, timePicked };
+  return { weekday, dow, isWeekday, hour, minute, mins, datePicked, isoDate, timePicked };
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 8000): Promise<Response> {
@@ -295,18 +273,14 @@ async function fetchMetroSnapshot(env: Env): Promise<MetroSnapshot | undefined> 
   }
 }
 
-function emptyMetric(): HourMetric {
-  return { sum: 0, max: 0, n: 0 };
-}
-
-function addMetric(m: HourMetric, val: number | null) {
-  if (val === null || !Number.isFinite(val)) return;
-  m.sum = Number((m.sum + val).toFixed(2));
-  if (val > m.max) m.max = val;
-  m.n += 1;
-}
-
-async function runCollection(env: Env, force = false): Promise<{ ok: boolean; point: TollHistoryPoint; written: boolean }> {
+async function runCollection(env: Env): Promise<{
+  ok: boolean;
+  storageBackend: "supabase-postgres";
+  point: TollHistoryPoint;
+  written: boolean;
+  dbResult?: unknown;
+  error?: string;
+}> {
   const now = new Date();
   const ts = now.getTime();
   const et = getEasternParts(now);
@@ -340,117 +314,141 @@ async function runCollection(env: Env, force = false): Promise<{ ok: boolean; po
     source: "cron",
   };
 
-  // 1. Update rolling 24h key
-  const cutoff = ts - HISTORY_MAX_AGE_MS;
-  let list24h: TollHistoryPoint[] = [];
-  const raw24 = await env.TOLL_HISTORY_KV.get(KV_24H_KEY);
-  if (raw24) {
-    try {
-      const parsed = JSON.parse(raw24);
-      if (Array.isArray(parsed)) {
-        list24h = parsed.filter((p) => p && typeof p.ts === "number" && p.ts >= cutoff);
-      }
-    } catch {
-      // ignore
-    }
-  }
-  const last = list24h[list24h.length - 1];
-  const minGapMs = force ? 15_000 : 4 * 60 * 1000;
-  if (last && ts - last.ts < minGapMs) {
-    return { ok: true, point, written: false };
-  }
-  list24h.push(point);
-  if (list24h.length > 288) list24h = list24h.slice(list24h.length - 288);
-
-  // 2. Update daily key history:YYYY-MM-DD (ET)
-  const dayKey = `history:${et.isoDate}`;
-  let dayList: TollHistoryPoint[] = [];
-  const rawDay = await env.TOLL_HISTORY_KV.get(dayKey);
-  if (rawDay) {
-    try {
-      const parsed = JSON.parse(rawDay);
-      if (Array.isArray(parsed)) dayList = parsed;
-    } catch {
-      // ignore
-    }
-  }
-  dayList.push(point);
-  if (dayList.length > 320) dayList = dayList.slice(dayList.length - 320);
-
-  // 3. Update compact hourly-stats rollup
-  let stats: HourlyStats = {
-    updatedAt: now.toISOString(),
-    totalSamples: 0,
-    daysLogged: [],
-    byHour: {},
-  };
-  const rawStats = await env.TOLL_HISTORY_KV.get(KV_HOURLY_KEY);
-  if (rawStats) {
-    try {
-      const parsed = JSON.parse(rawStats) as HourlyStats;
-      if (parsed && parsed.byHour) stats = parsed;
-    } catch {
-      // ignore
-    }
-  }
-  const hKey = String(et.hour);
-  if (!stats.byHour[hKey]) {
-    stats.byHour[hKey] = {
-      count: 0,
-      i66InEB: emptyMetric(),
-      i66InWB: emptyMetric(),
-      i66OutEB: emptyMetric(),
-      i66OutWB: emptyMetric(),
-      i495NB: emptyMetric(),
-      i495SB: emptyMetric(),
-      i395: emptyMetric(),
-      i95: emptyMetric(),
+  if (!env.SUPABASE_URL || !env.SUPABASE_KEY || !env.INGEST_SECRET) {
+    return {
+      ok: false,
+      storageBackend: "supabase-postgres",
+      point,
+      written: false,
+      error: "Missing Supabase Worker secrets",
     };
   }
-  const bucket = stats.byHour[hKey];
-  bucket.count += 1;
-  addMetric(bucket.i66InEB, point.i66InEB);
-  addMetric(bucket.i66InWB, point.i66InWB);
-  addMetric(bucket.i66OutEB, point.i66OutEB);
-  addMetric(bucket.i66OutWB, point.i66OutWB);
-  addMetric(bucket.i495NB, point.i495NB);
-  addMetric(bucket.i495SB, point.i495SB);
-  addMetric(bucket.i395, point.i395Price);
-  addMetric(bucket.i95, point.i95Price);
 
-  stats.updatedAt = now.toISOString();
-  stats.totalSamples = (stats.totalSamples || 0) + 1;
-  if (!stats.daysLogged.includes(et.isoDate)) {
-    stats.daysLogged.push(et.isoDate);
-    if (stats.daysLogged.length > 90) stats.daysLogged = stats.daysLogged.slice(-90);
+  const tollsPayload: Array<{
+    corridor_id: string;
+    direction: string;
+    price: number;
+    status: string;
+    raw_json: Record<string, unknown>;
+  }> = [];
+
+  const pushToll = (
+    corridor_id: string,
+    direction: string,
+    price: number | null,
+    extra?: Record<string, unknown>
+  ) => {
+    if (price === null || !Number.isFinite(price)) return;
+    tollsPayload.push({
+      corridor_id,
+      direction,
+      price: Number(price.toFixed(2)),
+      status: price === 0 && corridor_id === "i66-inside" ? "free-off-peak" : "tolling",
+      raw_json: { source: "cron", revDir: point.revDir, ...(extra || {}) },
+    });
+  };
+
+  pushToll(
+    "i66-inside",
+    "EB",
+    point.i66InEB,
+    point.i66InSegments ? { i66InSegments: point.i66InSegments } : undefined
+  );
+  pushToll(
+    "i66-inside",
+    "WB",
+    point.i66InWB,
+    point.i66InSegments ? { i66InSegments: point.i66InSegments } : undefined
+  );
+  pushToll("i66-outside", "EB", point.i66OutEB);
+  pushToll("i66-outside", "WB", point.i66OutWB);
+  pushToll("i495", "NB", point.i495NB);
+  pushToll("i495", "SB", point.i495SB);
+  if (point.i395Price !== null && Number.isFinite(point.i395Price)) {
+    const dir = point.revDir === "NB" ? "NB" : point.revDir === "SB" ? "SB" : "REVERSING";
+    pushToll("i395", dir, point.i395Price);
+  }
+  if (point.i95Price !== null && Number.isFinite(point.i95Price)) {
+    const dir = point.revDir === "NB" ? "NB" : point.revDir === "SB" ? "SB" : "REVERSING";
+    pushToll("i95", dir, point.i95Price);
   }
 
-  await Promise.all([
-    env.TOLL_HISTORY_KV.put(KV_24H_KEY, JSON.stringify(list24h)),
-    env.TOLL_HISTORY_KV.put(dayKey, JSON.stringify(dayList), { expirationTtl: DAILY_TTL_SEC }),
-    env.TOLL_HISTORY_KV.put(KV_HOURLY_KEY, JSON.stringify(stats)),
-  ]);
+  const metroPayload = metro
+    ? {
+        active_trains: metro.totalTrains,
+        alerts_count: metro.alertCount,
+        lines_json: { byLine: metro.byLine, mode: metro.mode },
+      }
+    : null;
 
-  return { ok: true, point, written: true };
+  const res = await fetchWithTimeout(`${env.SUPABASE_URL}/rest/v1/rpc/record_metrolive_snapshot`, {
+    method: "POST",
+    headers: {
+      apikey: env.SUPABASE_KEY,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      p_secret: env.INGEST_SECRET,
+      p_ts: now.toISOString(),
+      p_date_et: et.isoDate,
+      p_hour_et: et.hour,
+      p_minute_et: et.minute,
+      p_dow_et: et.dow,
+      p_tolls: tollsPayload,
+      p_metro: metroPayload,
+    }),
+  }, 10000);
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    return {
+      ok: false,
+      storageBackend: "supabase-postgres",
+      point,
+      written: false,
+      error: `Supabase RPC ${res.status}: ${errText.slice(0, 200)}`,
+    };
+  }
+
+  const dbResult = await res.json().catch(() => null);
+  return { ok: true, storageBackend: "supabase-postgres", point, written: true, dbResult };
 }
 
 export default {
   async scheduled(_controller: unknown, env: Env, ctx: { waitUntil(p: Promise<unknown>): void }) {
-    ctx.waitUntil(runCollection(env, false));
+    ctx.waitUntil(runCollection(env));
   },
 
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/trigger") {
-      const result = await runCollection(env, true);
-      return Response.json(result, { headers: { "Cache-Control": "no-store" } });
+      const result = await runCollection(env);
+      return Response.json(result, {
+        status: result.ok ? 200 : 500,
+        headers: { "Cache-Control": "no-store" },
+      });
     }
-    const rawStats = await env.TOLL_HISTORY_KV.get(KV_HOURLY_KEY);
+
+    let stats: unknown = null;
+    if (env.SUPABASE_URL && env.SUPABASE_KEY) {
+      try {
+        const res = await fetchWithTimeout(`${env.SUPABASE_URL}/rest/v1/rpc/get_metrolive_stats`, {
+          method: "GET",
+          headers: { apikey: env.SUPABASE_KEY, Accept: "application/json" },
+        });
+        if (res.ok) stats = await res.json();
+      } catch {
+        // ignore
+      }
+    }
+
     return Response.json(
       {
         worker: "metro-live-logger",
         cron: "*/5 * * * *",
-        stats: rawStats ? JSON.parse(rawStats) : null,
+        storageBackend: "supabase-postgres",
+        stats,
       },
       { headers: { "Cache-Control": "no-store" } }
     );

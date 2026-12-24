@@ -5,12 +5,6 @@
   "triggers": {
     "crons": ["*/5 * * * *"]
   },
-  "kv_namespaces": [
-    {
-      "binding": "TOLL_HISTORY_KV",
-      "id": "9d25184b1873404ca970f2b5b0c835da"
-    }
-  ],
   "services": [
     {
       "binding": "METRO_LIVE",

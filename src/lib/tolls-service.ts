@@ -107,7 +107,8 @@ export interface TollHistoryAnalyticsPayload {
   updatedAt: string;
   etDate: string;
   etClock: string;
-  source: "cloudflare-kv" | "memory";
+  storageBackend: "supabase-postgres" | "memory";
+  source: "supabase-postgres" | "memory";
   cronActive: boolean;
   totalSamples24h: number;
   totalSamplesToday: number;
@@ -130,7 +131,7 @@ export interface TollsPayload {
     shortLabel: string;
   };
   history: TollHistoryPoint[];
-  historySource: "cloudflare-kv" | "memory";
+  historySource: "supabase-postgres" | "memory";
   raw?: {
     i495ByOd: Record<string, { price: number; status: string; time: string; road?: string; direction?: string }>;
     i66OutByGantry: Record<number, { rate: number; end: string }>;
@@ -143,84 +144,133 @@ export interface TollsPayload {
 let cachedTolls: { at: number; payload: TollsPayload } | null = null;
 let memHistory: TollHistoryPoint[] = [];
 const CACHE_TTL_MS = 30_000;
-const HISTORY_INTERVAL_MS = 5 * 60 * 1000;
 const HISTORY_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-const KV_HISTORY_KEY = "history:24h";
+const SUPABASE_HISTORY_CACHE_TTL_MS = 60_000;
 
-interface KVLike {
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+interface SupabaseConfig {
+  url: string;
+  key: string;
 }
 
-async function getTollHistoryKV(): Promise<KVLike | null> {
+interface SupabaseStats {
+  total_snapshots_all_time: number;
+  total_toll_rows: number;
+  days_logged: number;
+  earliest_ts: string | null;
+  latest_ts: string | null;
+}
+
+let cachedSupaHistory: {
+  at: number;
+  history: TollHistoryPoint[];
+  stats: SupabaseStats | null;
+  source: "supabase-postgres" | "memory";
+} | null = null;
+
+async function getSupabaseConfig(): Promise<SupabaseConfig | null> {
   try {
     const ctx = await getCloudflareContext({ async: true });
     const env = ctx?.env as Record<string, unknown> | undefined;
-    const kv = env?.TOLL_HISTORY_KV as KVLike | undefined;
-    if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
-      return kv;
-    }
+    const url = (typeof env?.SUPABASE_URL === "string" && env.SUPABASE_URL) || process.env.SUPABASE_URL || "";
+    const key = (typeof env?.SUPABASE_KEY === "string" && env.SUPABASE_KEY) || process.env.SUPABASE_KEY || "";
+    if (url && key) return { url, key };
   } catch {
-    // Local dev or non-CF runtime
+    const url = process.env.SUPABASE_URL || "";
+    const key = process.env.SUPABASE_KEY || "";
+    if (url && key) return { url, key };
   }
   return null;
 }
 
-async function readAndRecordHistory(point: TollHistoryPoint): Promise<{
+function normalizeHistoryPoint(raw: Record<string, unknown>): TollHistoryPoint {
+  const rev = raw.revDir === "NB" || raw.revDir === "SB" ? raw.revDir : "REVERSING";
+  const numOrNull = (v: unknown): number | null =>
+    typeof v === "number" && Number.isFinite(v) ? v : null;
+  return {
+    ts: Number(raw.ts || 0),
+    i66OutEB: numOrNull(raw.i66OutEB),
+    i66OutWB: numOrNull(raw.i66OutWB),
+    i66InEB: numOrNull(raw.i66InEB),
+    i66InWB: numOrNull(raw.i66InWB),
+    ...(raw.i66InSegments && typeof raw.i66InSegments === "object"
+      ? { i66InSegments: raw.i66InSegments as Record<string, number> }
+      : {}),
+    i495NB: numOrNull(raw.i495NB),
+    i495SB: numOrNull(raw.i495SB),
+    i395Price: numOrNull(raw.i395Price),
+    i95Price: numOrNull(raw.i95Price),
+    revDir: rev,
+    ...(raw.metro && typeof raw.metro === "object"
+      ? { metro: raw.metro as MetroHistorySnapshot }
+      : {}),
+    source: raw.source === "request" ? "request" : "cron",
+  };
+}
+
+async function fetchSupabaseHistoryBundle(): Promise<{
   history: TollHistoryPoint[];
-  source: "cloudflare-kv" | "memory";
+  stats: SupabaseStats | null;
+  source: "supabase-postgres" | "memory";
 }> {
-  const cutoff = point.ts - HISTORY_MAX_AGE_MS;
-  const kv = await getTollHistoryKV();
-  if (kv) {
+  if (cachedSupaHistory && Date.now() - cachedSupaHistory.at < SUPABASE_HISTORY_CACHE_TTL_MS) {
+    return {
+      history: cachedSupaHistory.history,
+      stats: cachedSupaHistory.stats,
+      source: cachedSupaHistory.source,
+    };
+  }
+
+  const cfg = await getSupabaseConfig();
+  if (cfg) {
     try {
-      const raw = await kv.get(KV_HISTORY_KEY);
+      const headers = { apikey: cfg.key, Accept: "application/json" };
+      const [histRes, statsRes] = await Promise.all([
+        fetchWithTimeout(`${cfg.url}/rest/v1/rpc/get_metrolive_history_24h`, { method: "GET", headers }, 6500),
+        fetchWithTimeout(`${cfg.url}/rest/v1/rpc/get_metrolive_stats`, { method: "GET", headers }, 6500),
+      ]);
+
       let list: TollHistoryPoint[] = [];
-      if (raw) {
-        const parsed = JSON.parse(raw);
+      let stats: SupabaseStats | null = null;
+      if (histRes.ok) {
+        const parsed = await histRes.json();
         if (Array.isArray(parsed)) {
-          list = parsed.filter((p) => p && typeof p.ts === "number" && p.ts >= cutoff);
+          list = parsed
+            .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object" && "ts" in p))
+            .map(normalizeHistoryPoint)
+            .filter((p) => p.ts > 0);
         }
       }
-      const last = list[list.length - 1];
-      if (!last || point.ts - last.ts >= HISTORY_INTERVAL_MS) {
-        list.push(point);
-        if (list.length > 288) list = list.slice(list.length - 288);
-        await kv.put(KV_HISTORY_KEY, JSON.stringify(list));
+      if (statsRes.ok) {
+        const parsedStats = await statsRes.json();
+        if (parsedStats && typeof parsedStats === "object") {
+          stats = parsedStats as SupabaseStats;
+        }
       }
-      memHistory = list;
-      return { history: list, source: "cloudflare-kv" };
+
+      if (histRes.ok || statsRes.ok) {
+        memHistory = list;
+        cachedSupaHistory = { at: Date.now(), history: list, stats, source: "supabase-postgres" };
+        return { history: list, stats, source: "supabase-postgres" };
+      }
     } catch {
       // fall through to memory
     }
   }
-  memHistory = memHistory.filter((p) => p.ts >= cutoff);
-  const last = memHistory[memHistory.length - 1];
-  if (!last || point.ts - last.ts >= HISTORY_INTERVAL_MS) {
-    memHistory.push(point);
-    if (memHistory.length > 288) memHistory = memHistory.slice(memHistory.length - 288);
-  }
-  return { history: memHistory, source: "memory" };
+
+  const cutoff = Date.now() - HISTORY_MAX_AGE_MS;
+  return {
+    history: memHistory.filter((p) => p.ts >= cutoff),
+    stats: null,
+    source: "memory",
+  };
 }
 
-export async function getTollHistoryOnly(): Promise<{ history: TollHistoryPoint[]; source: "cloudflare-kv" | "memory" }> {
-  const kv = await getTollHistoryKV();
-  const cutoff = Date.now() - HISTORY_MAX_AGE_MS;
-  if (kv) {
-    try {
-      const raw = await kv.get(KV_HISTORY_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          const list = parsed.filter((p) => p && typeof p.ts === "number" && p.ts >= cutoff);
-          if (list.length > 0) return { history: list, source: "cloudflare-kv" };
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return { history: memHistory.filter((p) => p.ts >= cutoff), source: "memory" };
+export async function getTollHistoryOnly(): Promise<{
+  history: TollHistoryPoint[];
+  source: "supabase-postgres" | "memory";
+}> {
+  const { history, source } = await fetchSupabaseHistoryBundle();
+  return { history, source };
 }
 
 
@@ -301,53 +351,12 @@ export async function getTollHistoryAnalytics(): Promise<TollHistoryAnalyticsPay
   const now = new Date();
   const et = getEasternParts(now);
   const isoToday = `${et.datePicked.slice(6, 10)}-${et.datePicked.slice(0, 2)}-${et.datePicked.slice(3, 5)}`;
-  const kv = await getTollHistoryKV();
-
-  let list24h: TollHistoryPoint[] = [];
-  let todayList: TollHistoryPoint[] = [];
-  let source: "cloudflare-kv" | "memory" = "memory";
-  let totalSamplesAllTime = 0;
-  let daysLogged = 0;
-
-  if (kv) {
-    try {
-      const [raw24, rawDay, rawStats] = await Promise.all([
-        kv.get(KV_HISTORY_KEY),
-        kv.get(`history:${isoToday}`),
-        kv.get("hourly-stats"),
-      ]);
-      const cutoff = now.getTime() - HISTORY_MAX_AGE_MS;
-      if (raw24) {
-        const parsed = JSON.parse(raw24);
-        if (Array.isArray(parsed)) {
-          list24h = parsed.filter((p) => p && typeof p.ts === "number" && p.ts >= cutoff);
-          source = "cloudflare-kv";
-        }
-      }
-      if (rawDay) {
-        const parsed = JSON.parse(rawDay);
-        if (Array.isArray(parsed)) {
-          todayList = parsed.filter((p) => p && typeof p.ts === "number");
-          source = "cloudflare-kv";
-        }
-      }
-      if (rawStats) {
-        const st = JSON.parse(rawStats) as { totalSamples?: number; daysLogged?: string[] };
-        totalSamplesAllTime = st.totalSamples || 0;
-        daysLogged = Array.isArray(st.daysLogged) ? st.daysLogged.length : 0;
-      }
-    } catch {
-      // fall back to memory
-    }
-  }
-
-  if (list24h.length === 0) {
-    const cutoff = now.getTime() - HISTORY_MAX_AGE_MS;
-    list24h = memHistory.filter((p) => p.ts >= cutoff);
-  }
-  if (todayList.length === 0) {
-    todayList = list24h.filter((p) => formatEtTime(p.ts).etDate === isoToday);
-  }
+  const bundle = await fetchSupabaseHistoryBundle();
+  const list24h = bundle.history;
+  const todayList = list24h.filter((p) => formatEtTime(p.ts).etDate === isoToday);
+  const source: "supabase-postgres" | "memory" = bundle.source;
+  const totalSamplesAllTime = bundle.stats?.total_snapshots_all_time ?? list24h.length;
+  const daysLogged = bundle.stats?.days_logged ?? (list24h.length > 0 ? 1 : 0);
 
   const latestMetro =
     [...list24h].reverse().find((p) => p.metro)?.metro ?? null;
@@ -413,6 +422,7 @@ export async function getTollHistoryAnalytics(): Promise<TollHistoryAnalyticsPay
     updatedAt: now.toISOString(),
     etDate: isoToday,
     etClock: et.etClock,
+    storageBackend: source,
     source,
     cronActive,
     totalSamples24h: list24h.length,
@@ -1173,7 +1183,8 @@ export async function getLiveTolls(includeRaw = false): Promise<TollsPayload> {
     revDir: transurban.reversibleDir,
   };
 
-  const { history, source: historySource } = await readAndRecordHistory(snap);
+  const { history: dbHistory, source: historySource } = await getTollHistoryOnly();
+  const history = dbHistory.length > 0 ? dbHistory : [snap];
 
   const reversibleStatus = {
     direction: transurban.reversibleDir,
