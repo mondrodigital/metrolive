@@ -140,12 +140,17 @@ export default function IncidentSummaryCard({
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
       >
-        <span className={"inc-compact-icon " + (hasMajor ? "warn" : "ok")} aria-hidden="true">
-          {hasMajor ? "⚠" : "✓"}
+        <span className="inc-compact-left">
+          <span className="inc-compact-title">Road Conditions</span>
+          <span className={"inc-compact-badge " + (hasMajor ? "warn" : "ok")}>
+            {hasMajor ? `${summary.highImpactCount} Key Alert${summary.highImpactCount > 1 ? "s" : ""}` : "Clear"}
+          </span>
         </span>
-        <span className="inc-compact-text">{barText}</span>
-        <span className="cv-chev" aria-hidden="true">
-          ▾
+        <span className="inc-compact-right">
+          {!expanded && (
+            <span className="inc-compact-summary">{barText}</span>
+          )}
+          <span className="cv-chev" aria-hidden="true">▾</span>
         </span>
       </button>
       <div className="cv-opt-detail" aria-hidden={!expanded}>

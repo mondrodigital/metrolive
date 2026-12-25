@@ -432,75 +432,56 @@ export default function ComparePanel({
 
   return (
     <div className="compare-panel">
-      {/* Multi-Destination Saved Places Manager */}
-      <div className="sp-section">
-        <div className="sp-header">
-          <span className="sp-title">SAVED PLACES</span>
-          <div className="sp-header-actions">
-            <button
-              type="button"
-              className="sp-mini-btn"
-              onClick={openHomeEditor}
-              title={savedPlaces.home ? `Edit Home: ${savedPlaces.home.label}` : "Set your exact Home address"}
-            >
-              🏠 {savedPlaces.home ? "Edit Home" : "+ Home"}
-            </button>
-            <button
-              type="button"
-              className="sp-mini-btn primary"
-              onClick={openAddDestEditor}
-              title="Add a saved destination (Work, Gym, DCA, etc.)"
-            >
-              + Add Place
-            </button>
-          </div>
+      {/* Flighty-style Saved Places Quick Switcher */}
+      <div className="sp-quick-switcher">
+        <div className="sp-quick-row">
+          {/* Home chip */}
+          <button
+            type="button"
+            className={"sp-quick-chip home" + (savedPlaces.home ? "" : " ghost")}
+            onClick={openHomeEditor}
+            title={savedPlaces.home ? `From: ${savedPlaces.home.label}` : "Set Home"}
+          >
+            <span className="sp-quick-icon">🏠</span>
+            <span className="sp-quick-label">{savedPlaces.home ? "Home" : "+ Home"}</span>
+          </button>
+
+          {/* Destination chips */}
+          {savedPlaces.destinations.map((dest) => {
+            const isActive = dest.id === savedPlaces.activeDestId;
+            return (
+              <button
+                key={dest.id}
+                type="button"
+                className={"sp-quick-chip" + (isActive ? " active" : "")}
+                onClick={() => onSelectSavedDest(dest.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openEditDestEditor(dest);
+                }}
+                title={`To: ${dest.label}`}
+              >
+                <span className="sp-quick-icon">{dest.icon}</span>
+                <span className="sp-quick-label">{dest.name}</span>
+              </button>
+            );
+          })}
+
+          {/* Add Place chip */}
+          <button
+            type="button"
+            className="sp-quick-chip add"
+            onClick={openAddDestEditor}
+            title="Add saved destination"
+          >
+            <span className="sp-quick-icon">+</span>
+            <span className="sp-quick-label">Add</span>
+          </button>
         </div>
+      </div>
 
-        {savedPlaces.home && (
-          <div className="sp-home-line" title={savedPlaces.home.label}>
-            <span className="sp-home-tag">🏠 Home</span>
-            <span className="sp-home-addr">{savedPlaces.home.label}</span>
-          </div>
-        )}
-
-        {savedPlaces.destinations.length > 0 && (
-          <div className="sp-chips">
-            {savedPlaces.destinations.map((dest) => {
-              const isActive = dest.id === savedPlaces.activeDestId;
-              return (
-                <div key={dest.id} className={"sp-chip-group" + (isActive ? " active" : "")}>
-                  <button
-                    type="button"
-                    className="sp-chip-main"
-                    onClick={() => onSelectSavedDest(dest.id)}
-                    title={`Compare commute to ${dest.label}`}
-                  >
-                    <span>{dest.icon}</span>
-                    <strong>{dest.name}</strong>
-                  </button>
-                  <button
-                    type="button"
-                    className="sp-chip-act"
-                    onClick={() => openEditDestEditor(dest)}
-                    title={`Edit ${dest.name}`}
-                    aria-label={`Edit ${dest.name}`}
-                  >
-                    ✎
-                  </button>
-                  <button
-                    type="button"
-                    className="sp-chip-act del"
-                    onClick={() => deleteDest(dest.id)}
-                    title={`Delete ${dest.name}`}
-                    aria-label={`Delete ${dest.name}`}
-                  >
-                    ×
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
+      {/* Inline editor for Home/Destinations (unchanged logic) */}
+      <div className="sp-section" style={{ display: editorMode ? 'flex' : 'none' }}>
 
         {editorMode && (
           <form className="sp-editor" onSubmit={handleSavePlaceForm}>

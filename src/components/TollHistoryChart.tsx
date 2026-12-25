@@ -4,12 +4,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { CorridorId } from "@/lib/toll-corridors";
 import type { TollHistoryAnalyticsPayload } from "@/lib/tolls-service";
 
-const CORRIDOR_TABS: Array<{ id: CorridorId; label: string }> = [
-  { id: "i66-inside", label: "I-66 Inside" },
-  { id: "i66-outside", label: "I-66 Out" },
-  { id: "i495", label: "I-495" },
-  { id: "i395", label: "I-395" },
-  { id: "i95", label: "I-95" },
+const CORRIDOR_TABS: Array<{ id: CorridorId; label: string; short: string }> = [
+  { id: "i66-inside", label: "I-66 Inside", short: "66 In" },
+  { id: "i66-outside", label: "I-66 Out", short: "66 Out" },
+  { id: "i495", label: "I-495", short: "495" },
+  { id: "i395", label: "I-395", short: "395" },
+  { id: "i95", label: "I-95", short: "95" },
 ];
 
 // Corridor baseline travel-time profiles for estimated corridor drive time & minutes saved
@@ -52,13 +52,16 @@ function interpolateTypical(pattern: Array<{ hour: number; price: number }>, hr:
 interface TollHistoryChartProps {
   dirGroup: "eb-nb" | "wb-sb";
   onFocusCorridor?: (id: CorridorId) => void;
+  /** Start collapsed for glanceable UI; default false for backwards compat */
+  defaultCollapsed?: boolean;
 }
 
-export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHistoryChartProps) {
+export default function TollHistoryChart({ dirGroup, onFocusCorridor, defaultCollapsed = false }: TollHistoryChartProps) {
   const [selectedCorridor, setSelectedCorridor] = useState<CorridorId>("i66-inside");
   const [analytics, setAnalytics] = useState<TollHistoryAnalyticsPayload | null>(null);
   const [scrubHour, setScrubHour] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(!defaultCollapsed);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
@@ -189,85 +192,123 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
     };
   }, [scrubHour, svg, data, selectedCorridor]);
 
+  const glanceSummary = useMemo(() => {
+    if (!data) return null;
+    const peak = data.todayPeakPrice !== null && data.todayPeakPrice !== undefined
+      ? data.todayPeakPrice === 0 ? "Free" : `$${data.todayPeakPrice.toFixed(2)}`
+      : null;
+    const current = data.currentPrice !== null && data.currentPrice !== undefined
+      ? data.currentPrice === 0 ? "Free" : `$${data.currentPrice.toFixed(2)}`
+      : null;
+    return { peak, current };
+  }, [data]);
+
   return (
-    <div className="spark-card history-peak-card">
-      <div className="spark-head">
-        <div>
+    <div className={"spark-card history-peak-card" + (isExpanded ? " is-expanded" : " is-collapsed")}>
+      <button
+        type="button"
+        className="hist-glance-header"
+        onClick={() => setIsExpanded((v) => !v)}
+        aria-expanded={isExpanded}
+      >
+        <div className="hist-glance-left">
           <span className="spark-title">Peak &amp; Time-of-Day History</span>
+          {!isExpanded && glanceSummary && (
+            <span className="hist-glance-summary">
+              {glanceSummary.peak && <span className="hist-glance-pill">Peak {glanceSummary.peak}</span>}
+              {glanceSummary.current && <span className="hist-glance-pill">Now {glanceSummary.current}</span>}
+            </span>
+          )}
+        </div>
+        <div className="hist-glance-right">
+          {isExpanded && (
+            <span className="hist-dir-pill">{data?.dirLabel || (dirGroup === "eb-nb" ? "EB / NB" : "WB / SB")}</span>
+          )}
+          <span className={"hist-expand-chev" + (isExpanded ? " open" : "")}>▾</span>
+        </div>
+      </button>
+
+      {isExpanded && (
+        <>
           <div className="hist-sub-meta">
             {analytics?.cronActive ? "Updated every 5 min" : "Live tracking"} ·{" "}
             <strong>{data?.loggedCount ?? 0}</strong> live readings
             {analytics?.daysLogged ? ` · ${analytics.daysLogged}-day history` : ""}
           </div>
-        </div>
-        <span className="hist-dir-pill">{data?.dirLabel || (dirGroup === "eb-nb" ? "EB / NB" : "WB / SB")}</span>
-      </div>
 
-      {/* Corridor Selector Pills (I-66 Inside prominent first) */}
-      <div className="hist-tabs" role="tablist" aria-label="Historical toll corridor">
-        {CORRIDOR_TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={selectedCorridor === t.id}
-            className={"hist-tab" + (selectedCorridor === t.id ? " active" : "")}
-            onClick={() => {
-              setSelectedCorridor(t.id);
-              setScrubHour(null);
-              onFocusCorridor?.(t.id);
-            }}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+          {/* Corridor Selector Pills — responsive labels */}
+          <div className="hist-tabs" role="tablist" aria-label="Historical toll corridor">
+            {CORRIDOR_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={selectedCorridor === t.id}
+                className={"hist-tab" + (selectedCorridor === t.id ? " active" : "")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedCorridor(t.id);
+                  setScrubHour(null);
+                  onFocusCorridor?.(t.id);
+                }}
+              >
+                <span className="hist-tab-full">{t.label}</span>
+                <span className="hist-tab-short">{t.short}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
 
-      {/* Today's Peak vs Current Banner */}
-      <div className="hist-peak-strip">
-        <div className="hist-stat">
-          <span className="hist-stat-lbl">TODAY&apos;S PEAK</span>
-          <strong className="hist-stat-val">
-            {data?.todayPeakPrice !== null && data?.todayPeakPrice !== undefined
-              ? data.todayPeakPrice === 0
-                ? "Free ($0.00)"
-                : `$${data.todayPeakPrice.toFixed(2)}`
-              : "Collecting…"}
-          </strong>
-          <span className="hist-stat-sub">
-            {data?.todayPeakET
-              ? data.todayPeakPrice === 0
-                ? `Off-peak as of ${data.todayPeakET}`
-                : `Peaked at ${data.todayPeakET}`
-              : "Waiting for peak window"}
-          </span>
-        </div>
-        <div className="hist-stat right">
-          <span className="hist-stat-lbl">CURRENT VS PEAK</span>
-          <strong className="hist-stat-val">
-            {data?.currentPrice !== null && data?.currentPrice !== undefined
-              ? data.currentPrice === 0
-                ? "Free"
-                : `$${data.currentPrice.toFixed(2)}`
-              : "N/A"}
-          </strong>
-          <span className="hist-stat-sub">
-            {data?.currentPrice !== null &&
-            data?.currentPrice !== undefined &&
-            data?.todayPeakPrice !== null &&
-            data?.todayPeakPrice !== undefined
-              ? data.todayPeakPrice === 0
-                ? "Off-peak free window"
-                : data.currentPrice >= data.todayPeakPrice
-                ? "At today's peak"
-                : `$${(data.todayPeakPrice - data.currentPrice).toFixed(2)} below peak`
-              : analytics?.etClock || ""}
-          </span>
-        </div>
-      </div>
+      {isExpanded && (
+        <>
+          {/* Today's Peak vs Current Banner */}
+          <div className="hist-peak-strip">
+            <div className="hist-stat">
+              <span className="hist-stat-lbl">TODAY&apos;S PEAK</span>
+              <strong className="hist-stat-val">
+                {data?.todayPeakPrice !== null && data?.todayPeakPrice !== undefined
+                  ? data.todayPeakPrice === 0
+                    ? "Free ($0.00)"
+                    : `$${data.todayPeakPrice.toFixed(2)}`
+                  : "Collecting…"}
+              </strong>
+              <span className="hist-stat-sub">
+                {data?.todayPeakET
+                  ? data.todayPeakPrice === 0
+                    ? `Off-peak as of ${data.todayPeakET}`
+                    : `Peaked at ${data.todayPeakET}`
+                  : "Waiting for peak window"}
+              </span>
+            </div>
+            <div className="hist-stat right">
+              <span className="hist-stat-lbl">CURRENT VS PEAK</span>
+              <strong className="hist-stat-val">
+                {data?.currentPrice !== null && data?.currentPrice !== undefined
+                  ? data.currentPrice === 0
+                    ? "Free"
+                    : `$${data.currentPrice.toFixed(2)}`
+                  : "N/A"}
+              </strong>
+              <span className="hist-stat-sub">
+                {data?.currentPrice !== null &&
+                data?.currentPrice !== undefined &&
+                data?.todayPeakPrice !== null &&
+                data?.todayPeakPrice !== undefined
+                  ? data.todayPeakPrice === 0
+                    ? "Off-peak free window"
+                    : data.currentPrice >= data.todayPeakPrice
+                    ? "At today's peak"
+                    : `$${(data.todayPeakPrice - data.currentPrice).toFixed(2)} below peak`
+                  : analytics?.etClock || ""}
+              </span>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Live Scrub Readout Bar (never clipped on narrow 390px screens) */}
-      {svg && (
+      {isExpanded && svg && (
         <div className="hist-chart-wrap">
           <div className={"hist-scrub-bar" + (scrubInfo ? " active" : "")} aria-live="polite">
             {scrubInfo ? (
@@ -476,7 +517,7 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
         </div>
       )}
 
-      {analytics?.latestMetro && (
+      {isExpanded && analytics?.latestMetro && (
         <div className="hist-metro-foot">
           Paired WMATA snapshot: <strong>{analytics.latestMetro.totalTrains}</strong> trains ·{" "}
           <strong>{analytics.latestMetro.alertCount}</strong> alert{analytics.latestMetro.alertCount === 1 ? "" : "s"}

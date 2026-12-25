@@ -3337,16 +3337,72 @@ button.detail-row:hover {
   border: 1px solid rgba(56, 189, 248, 0.28);
   white-space: nowrap;
 }
+/* Collapsible Peak & History Card */
+.history-peak-card.is-collapsed {
+  padding: 0;
+}
+.history-peak-card.is-expanded {
+  padding: 11px 12px;
+}
+.hist-glance-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.history-peak-card.is-expanded .hist-glance-header {
+  padding: 0 0 6px;
+}
+.hist-glance-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.hist-glance-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.hist-glance-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+.hist-glance-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.hist-expand-chev {
+  font-size: 11px;
+  color: #64748b;
+  transition: transform 0.22s ease;
+}
+.hist-expand-chev.open {
+  transform: rotate(180deg);
+}
+
+/* Corridor tabs - responsive labels, no clipping */
 .hist-tabs {
   display: flex;
   gap: 4px;
-  overflow-x: auto;
   margin: 8px 0;
   padding-bottom: 2px;
-  scrollbar-width: none;
-}
-.hist-tabs::-webkit-scrollbar {
-  display: none;
+  flex-wrap: wrap;
 }
 .hist-tab {
   flex-shrink: 0;
@@ -3358,11 +3414,31 @@ button.detail-row:hover {
   padding: 4px 8px;
   border-radius: 999px;
   cursor: pointer;
+  min-width: 0;
+  white-space: nowrap;
 }
 .hist-tab.active {
   background: #38bdf8;
   border-color: #38bdf8;
   color: #041320;
+}
+.hist-tab-full {
+  display: inline;
+}
+.hist-tab-short {
+  display: none;
+}
+@media (max-width: 380px) {
+  .hist-tab {
+    padding: 4px 6px;
+    font-size: 10.5px;
+  }
+  .hist-tab-full {
+    display: none;
+  }
+  .hist-tab-short {
+    display: inline;
+  }
 }
 .hist-peak-strip {
   display: grid;
@@ -3772,6 +3848,75 @@ button.detail-row:hover {
   color: #e2e8f0;
   font-size: 12px;
   cursor: pointer;
+}
+
+/* Flighty-style Saved Places Quick Switcher */
+.sp-quick-switcher {
+  margin-bottom: 8px;
+}
+.sp-quick-row {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+.sp-quick-row::-webkit-scrollbar {
+  display: none;
+}
+.sp-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(30, 41, 59, 0.75);
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+}
+.sp-quick-chip:hover {
+  border-color: rgba(148, 163, 184, 0.4);
+  background: rgba(51, 65, 85, 0.8);
+}
+.sp-quick-chip.active {
+  background: rgba(56, 189, 248, 0.2);
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #ffffff;
+}
+.sp-quick-chip.home {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+  color: #6ee7b7;
+}
+.sp-quick-chip.home:hover {
+  border-color: rgba(52, 211, 153, 0.55);
+}
+.sp-quick-chip.ghost {
+  border-style: dashed;
+  background: rgba(15, 23, 42, 0.5);
+  color: #94a3b8;
+}
+.sp-quick-chip.add {
+  border-style: dashed;
+  background: transparent;
+  color: #94a3b8;
+}
+.sp-quick-chip.add:hover {
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #7dd3fc;
+}
+.sp-quick-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+.sp-quick-label {
+  line-height: 1.2;
 }
 
 /* Multi-Destination Saved Places Manager in ComparePanel */
@@ -4441,11 +4586,11 @@ button.detail-row:hover {
 }
 .inc-compact-bar {
   width: 100%;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 12px;
+  display: flex;
   align-items: center;
-  column-gap: 8px;
-  padding: 12px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
   border: none;
   background: transparent;
   color: #e2e8f0;
@@ -4453,19 +4598,54 @@ button.detail-row:hover {
   cursor: pointer;
   font: inherit;
 }
-.inc-compact-icon {
-  font-size: 12px;
-  line-height: 1;
+.inc-compact-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
-.inc-compact-icon.warn { color: #fbbf24; }
-.inc-compact-icon.ok { color: #4ade80; }
-.inc-compact-text {
-  font-size: 13px;
-  font-weight: 600;
-  color: #e2e8f0;
+.inc-compact-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+.inc-compact-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.inc-compact-badge.warn {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+.inc-compact-badge.ok {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+}
+.inc-compact-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.inc-compact-summary {
+  font-size: 11.5px;
+  color: #94a3b8;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  max-width: 180px;
+}
+@media (max-width: 400px) {
+  .inc-compact-summary {
+    display: none;
+  }
 }
 .inc-compact-body {
   display: flex;

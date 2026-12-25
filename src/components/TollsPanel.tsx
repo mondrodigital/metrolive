@@ -173,10 +173,10 @@ export function TollsPanel({
       </div>
 
       {/* Historical Peak & Time-of-Day Analytics (I-66 Inside + All Corridors) */}
-      <TollHistoryChart dirGroup={dirGroup} onFocusCorridor={onFocusCorridor} />
+      <TollHistoryChart dirGroup={dirGroup} onFocusCorridor={onFocusCorridor} defaultCollapsed />
 
       {/* Concise Need-to-Know Road Conditions Summary */}
-      <IncidentSummaryCard summary={traffic?.summary} onSelectIncident={onSelectIncident} />
+      <IncidentSummaryCard summary={traffic?.summary} onSelectIncident={onSelectIncident} compactCollapsible />
     </div>
   );
 }
