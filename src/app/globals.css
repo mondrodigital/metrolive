@@ -4523,3 +4523,117 @@ button.detail-row:hover {
 .compare-panel .sp-section {
   background: rgba(22, 30, 44, 0.92);
 }
+
+/* =====================================================================
+   v7.5 — Mobile follow: compact train sheet + camera framed in the open map
+   ===================================================================== */
+.follow-stops-toggle {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .detail-card.train-following {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "head actions"
+      "camera camera"
+      "list list";
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 8px;
+    padding: 10px 12px;
+    max-height: 52dvh;
+  }
+  .detail-card.train-following .detail-head {
+    grid-area: head;
+    min-width: 0;
+    align-items: center;
+  }
+  .detail-card.train-following .detail-title-wrap {
+    min-width: 0;
+  }
+  .detail-card.train-following .detail-title-wrap > div {
+    min-width: 0;
+  }
+  .detail-card.train-following .detail-title {
+    font-size: 14.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .detail-card.train-following .detail-line-badge {
+    width: 28px;
+    height: 28px;
+  }
+  /* Top banner already offers Share + Stop while following: keep the sheet slim. */
+  .detail-card.train-following .detail-sub,
+  .detail-card.train-following .detail-follow-toggle,
+  .detail-card.train-following .detail-share-btn,
+  .detail-card.train-following .detail-close {
+    display: none;
+  }
+  .detail-card.train-following .detail-actions {
+    grid-area: actions;
+    display: flex;
+    gap: 6px;
+    margin: 0;
+  }
+  .detail-card.train-following .detail-whole-btn {
+    padding: 6px 10px;
+    font-size: 12px;
+    min-height: 32px;
+    white-space: nowrap;
+  }
+  .detail-card.train-following .follow-angle-bar {
+    grid-area: camera;
+    margin-top: 0;
+    padding: 4px 6px;
+  }
+  .detail-card.train-following .follow-angle-lbl {
+    display: none;
+  }
+  .detail-card.train-following .follow-angle-pills {
+    flex: 1;
+  }
+  .detail-card.train-following .follow-angle-btn {
+    flex: 1;
+  }
+  .detail-card.train-following .follow-stops-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    margin-left: 6px;
+    min-height: 32px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    background: rgba(255, 255, 255, 0.08);
+    color: #f1f5f9;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .detail-card.train-following.stops-open .follow-stops-toggle {
+    border-color: rgba(56, 189, 248, 0.6);
+    background: rgba(56, 189, 248, 0.18);
+  }
+  .detail-card.train-following .detail-list {
+    grid-area: list;
+    overflow: hidden;
+    transition: max-height 0.32s ease, opacity 0.24s ease, margin 0.32s ease;
+  }
+  .detail-card.train-following.stops-closed .detail-list {
+    max-height: 0;
+    opacity: 0;
+    margin-top: -8px; /* cancel the grid row gap while collapsed */
+    pointer-events: none;
+  }
+  .detail-card.train-following.stops-open .detail-list {
+    max-height: 34dvh;
+    opacity: 1;
+    overflow-y: auto;
+  }
+}

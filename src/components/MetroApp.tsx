@@ -219,6 +219,16 @@ export default function MetroApp() {
   useEffect(() => {
     followAngleRef.current = followAngle;
   }, [followAngle]);
+  // Mobile follow sheet: compact by default, "Stops" toggle expands the upcoming-stops list.
+  const [followStopsOpen, setFollowStopsOpen] = useState(false);
+  // Padding currently applied to the follow camera (lerped toward the measured chrome).
+  const followPadRef = useRef<{ top: number; bottom: number; left: number; right: number }>({
+    top: 0,
+    bottom: 0,
+    left: 0,
+    right: 0,
+  });
+  const followPadActiveRef = useRef(false);
 
   const [ready, setReady] = useState(false);
   const [clock, setClock] = useState("");
@@ -455,6 +465,9 @@ export default function MetroApp() {
 
   useEffect(() => {
     rideRef.current = rideAlong;
+  }, [rideAlong]);
+  useEffect(() => {
+    if (!rideAlong) setFollowStopsOpen(false);
   }, [rideAlong]);
 
   useEffect(() => {
@@ -1202,14 +1215,35 @@ export default function MetroApp() {
               cam.bearing = lerpAngle(cam.bearing, targetBearing, alpha);
               cam.pitch += (targetPitch - cam.pitch) * alpha;
             }
+            // Frame the train in the middle of the *visible* map (between top chrome and bottom sheet/dock).
+            const targetPad = measureFollowPadding();
+            const pad = followPadRef.current;
+            const padAlpha = freshFollow ? 1 : 1 - Math.exp(-dt * 7);
+            pad.top += (targetPad.top - pad.top) * padAlpha;
+            pad.bottom += (targetPad.bottom - pad.bottom) * padAlpha;
+            pad.left += (targetPad.left - pad.left) * padAlpha;
+            pad.right += (targetPad.right - pad.right) * padAlpha;
+            const snap = (v: number, t: number) => (Math.abs(v - t) < 0.5 ? t : Math.round(v * 10) / 10);
+            pad.top = snap(pad.top, targetPad.top);
+            pad.bottom = snap(pad.bottom, targetPad.bottom);
+            pad.left = snap(pad.left, targetPad.left);
+            pad.right = snap(pad.right, targetPad.right);
+            followPadActiveRef.current = true;
             // Never interrupt an in-progress user zoom (wheel/pinch/buttons); jumpTo() would call stop().
             if (m.isZooming() && !freshFollow) {
               followZoomRef.current = clampFollowZoom(m.getZoom());
             } else {
-              const opts: { center: [number, number]; bearing: number; pitch: number; zoom?: number } = {
+              const opts: {
+                center: [number, number];
+                bearing: number;
+                pitch: number;
+                zoom?: number;
+                padding: { top: number; bottom: number; left: number; right: number };
+              } = {
                 center: [cam.lon, cam.lat],
                 bearing: cam.bearing,
                 pitch: cam.pitch,
+                padding: { top: pad.top, bottom: pad.bottom, left: pad.left, right: pad.right },
               };
               // Keep whatever zoom the user chose; only apply it when it differs (e.g. fresh follow / clamp).
               const wantZoom = followZoomRef.current ?? initialZoom;
@@ -1221,6 +1255,17 @@ export default function MetroApp() {
           rideCamRef.current.id = null;
           followKeyRef.current = null;
           followZoomRef.current = null;
+          // Follow ended: release the follow padding once the user isn't interacting,
+          // so later views (desktop, whole line, city) frame normally again.
+          const m = mapRef.current;
+          if (followPadActiveRef.current && m && !m.isMoving() && !m.isZooming()) {
+            followPadActiveRef.current = false;
+            followPadRef.current = { top: 0, bottom: 0, left: 0, right: 0 };
+            const cur = m.getPadding();
+            if (cur.top || cur.bottom || cur.left || cur.right) {
+              m.easeTo({ padding: { top: 0, bottom: 0, left: 0, right: 0 }, duration: 350, essential: true });
+            }
+          }
         }
         uiClock += dt;
         if (uiClock > 0.12) {
@@ -2316,6 +2361,52 @@ export default function MetroApp() {
       }
     }
     return best;
+  }
+
+  /**
+   * Camera padding that puts the followed train in the center of the open map area:
+   * below the top bar (+ following pill) and above the bottom dock / train detail sheet.
+   * Only applies on phones/tablets where the detail card is a bottom sheet (<= 680px).
+   */
+  function measureFollowPadding(): { top: number; bottom: number; left: number; right: number } {
+    const zero = { top: 0, bottom: 0, left: 0, right: 0 };
+    if (typeof window === "undefined" || window.innerWidth > 680) return zero;
+    const mapEl = mapRef.current?.getContainer();
+    const mapRect = mapEl ? mapEl.getBoundingClientRect() : null;
+    const mapTop = mapRect ? mapRect.top : 0;
+    const H = mapRect ? mapRect.height : window.innerHeight;
+    const W = mapRect ? mapRect.width : window.innerWidth;
+    const visible = (el: Element | null): DOMRect | null => {
+      if (!el) return null;
+      const cs = window.getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) return null;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 ? r : null;
+    };
+    let topEdge = 0;
+    for (const sel of [".top-float-bar", ".following-pill"]) {
+      const r = visible(document.querySelector(sel));
+      if (r) topEdge = Math.max(topEdge, r.bottom - mapTop);
+    }
+    let bottomEdge = H;
+    const dock = visible(document.querySelector(".bottom-dock"));
+    if (dock) bottomEdge = Math.min(bottomEdge, dock.top - mapTop);
+    const card = visible(document.querySelector(".detail-card"));
+    // Only count the detail card when it is a bottom sheet (spans the width, sits in the lower part).
+    if (card && card.width > W * 0.6 && card.top - mapTop > H * 0.3) {
+      bottomEdge = Math.min(bottomEdge, card.top - mapTop);
+    }
+    const gap = 10;
+    let top = Math.max(0, topEdge + gap);
+    let bottom = Math.max(0, H - bottomEdge + gap);
+    // Keep a sane visible band even if chrome is huge.
+    const maxTotal = H - 120;
+    if (top + bottom > maxTotal && top + bottom > 0) {
+      const k = maxTotal / (top + bottom);
+      top *= k;
+      bottom *= k;
+    }
+    return { top: Math.round(top), bottom: Math.round(bottom), left: 0, right: 0 };
   }
 
   function flyTo(lon: number, lat: number, close = false) {
@@ -3461,7 +3552,12 @@ export default function MetroApp() {
       ))}
 
       {(selected || stationFocus) && (
-        <section className="detail-card">
+        <section
+          className={
+            "detail-card" +
+            (selected && rideAlong ? " train-following" + (followStopsOpen ? " stops-open" : " stops-closed") : "")
+          }
+        >
           {selected ? (
             <>
               <div className="detail-head">
@@ -3502,17 +3598,17 @@ export default function MetroApp() {
               <div className="detail-actions">
                 <button
                   className={
-                    "detail-action-btn" + (rideAlong ? " primary" : "")
+                    "detail-action-btn detail-follow-toggle" + (rideAlong ? " primary" : "")
                   }
                   onClick={() => setRideAlong((v) => !v)}
                 >
                   {rideAlong ? "Stop following" : "Follow train"}
                 </button>
-                <button className="detail-action-btn" onClick={wholeLine}>
+                <button className="detail-action-btn detail-whole-btn" onClick={wholeLine}>
                   Whole line
                 </button>
                 <button
-                  className="detail-action-btn"
+                  className="detail-action-btn detail-share-btn"
                   onClick={() => copyShareLink({ train: selected.id, mode: "metro" })}
                 >
                   Share
@@ -3537,6 +3633,16 @@ export default function MetroApp() {
                     </button>
                   ))}
                 </div>
+                {rideAlong && (
+                  <button
+                    type="button"
+                    className="follow-stops-toggle"
+                    aria-expanded={followStopsOpen}
+                    onClick={() => setFollowStopsOpen((v) => !v)}
+                  >
+                    Stops {followStopsOpen ? "▴" : "▾"}
+                  </button>
+                )}
               </div>
 
               <div className="detail-list">
