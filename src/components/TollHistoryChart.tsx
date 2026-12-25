@@ -193,12 +193,7 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
     <div className="spark-card history-peak-card">
       <div className="spark-head">
         <div>
-          <span className="spark-title">Peak &amp; Time-of-Day History</span>
-          <div className="hist-sub-meta">
-            {analytics?.cronActive ? "Updated every 5 min" : "Live tracking"} ·{" "}
-            <strong>{data?.loggedCount ?? 0}</strong> live readings
-            {analytics?.daysLogged ? ` · ${analytics.daysLogged}-day history` : ""}
-          </div>
+          <span className="spark-title">Today&apos;s prices by hour</span>
         </div>
         <span className="hist-dir-pill">{data?.dirLabel || (dirGroup === "eb-nb" ? "EB / NB" : "WB / SB")}</span>
       </div>
@@ -226,24 +221,24 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
       {/* Today's Peak vs Current Banner */}
       <div className="hist-peak-strip">
         <div className="hist-stat">
-          <span className="hist-stat-lbl">TODAY&apos;S PEAK</span>
+          <span className="hist-stat-lbl">Today&apos;s peak</span>
           <strong className="hist-stat-val">
             {data?.todayPeakPrice !== null && data?.todayPeakPrice !== undefined
               ? data.todayPeakPrice === 0
                 ? "Free ($0.00)"
                 : `$${data.todayPeakPrice.toFixed(2)}`
-              : "Collecting…"}
+              : "No data yet"}
           </strong>
           <span className="hist-stat-sub">
             {data?.todayPeakET
               ? data.todayPeakPrice === 0
                 ? `Off-peak as of ${data.todayPeakET}`
                 : `Peaked at ${data.todayPeakET}`
-              : "Waiting for peak window"}
+              : "Check back after rush hour"}
           </span>
         </div>
         <div className="hist-stat right">
-          <span className="hist-stat-lbl">CURRENT VS PEAK</span>
+          <span className="hist-stat-lbl">Right now</span>
           <strong className="hist-stat-val">
             {data?.currentPrice !== null && data?.currentPrice !== undefined
               ? data.currentPrice === 0
@@ -310,7 +305,7 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
               </>
             ) : (
               <div className="hist-scrub-hint">
-                Hold &amp; drag chart to inspect hours, cost &amp; minutes
+                Drag across the chart to see price and time saved
               </div>
             )}
           </div>
@@ -467,19 +462,12 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
           {/* Honest Legend */}
           <div className="hist-legend">
             <span className="hist-leg-item">
-              <span className="hist-leg-line live" /> Logged live
+              <span className="hist-leg-line live" /> Today
             </span>
             <span className="hist-leg-item">
-              <span className="hist-leg-line typical" /> Typical rush-hour pattern
+              <span className="hist-leg-line typical" /> Typical weekday
             </span>
           </div>
-        </div>
-      )}
-
-      {analytics?.latestMetro && (
-        <div className="hist-metro-foot">
-          Paired WMATA snapshot: <strong>{analytics.latestMetro.totalTrains}</strong> trains ·{" "}
-          <strong>{analytics.latestMetro.alertCount}</strong> alert{analytics.latestMetro.alertCount === 1 ? "" : "s"}
         </div>
       )}
     </div>

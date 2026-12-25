@@ -6,49 +6,18 @@ import type { IncidentSummary, TrafficIncident } from "@/lib/traffic-service";
 interface IncidentSummaryCardProps {
   summary: IncidentSummary | undefined;
   onSelectIncident?: (inc: TrafficIncident) => void;
-  /** Compare mode: render as one sleek single-line bar that expands on tap. */
-  compactCollapsible?: boolean;
 }
 
 export default function IncidentSummaryCard({
   summary,
   onSelectIncident,
-  compactCollapsible = false,
 }: IncidentSummaryCardProps) {
   const [showMinor, setShowMinor] = useState(false);
-  const [expanded, setExpanded] = useState(false);
 
   if (!summary) return null;
 
-  const majorCorridors = summary.corridors.filter((c) => c.highCount > 0).map((c) => c.corridor);
-  const minorCount = summary.minorCount ?? summary.minorIncidents.length;
-  let barText: string;
-  if (summary.highImpactCount > 0) {
-    const corr = majorCorridors.length > 0 ? ` (${majorCorridors.slice(0, 3).join(", ")})` : "";
-    barText = `${summary.highImpactCount} major delay${summary.highImpactCount > 1 ? "s" : ""}${corr}`;
-    if (minorCount > 0) barText += ` · ${minorCount} minor`;
-  } else if (minorCount > 0) {
-    barText = `Roads clear · ${minorCount} minor advisor${minorCount > 1 ? "ies" : "y"}`;
-  } else {
-    barText = "Roads clear";
-  }
-  const hasMajor = summary.highImpactCount > 0;
-
   const body = (
     <>
-      {!compactCollapsible && (
-        <div className="inc-summary-head">
-          <span className="inc-summary-kicker">ROAD CONDITIONS</span>
-          <span className={"inc-summary-badge " + (hasMajor ? "has-major" : "all-clear")}>
-            {hasMajor
-              ? `${summary.highImpactCount} Key Alert${summary.highImpactCount > 1 ? "s" : ""}`
-              : "Corridors Clear"}
-          </span>
-        </div>
-      )}
-
-      <div className="inc-summary-headline">{summary.headline}</div>
-
       <div className="inc-corridor-chips">
         {summary.corridors.map((c) => (
           <span key={c.corridor} className={"inc-corr-chip status-" + c.status}>
@@ -69,14 +38,14 @@ export default function IncidentSummaryCard({
               onClick={() => onSelectIncident?.(inc)}
             >
               <span className={"inc-sev-pill sev-" + inc.severity}>
-                {inc.severity === "major" ? "MAJOR" : inc.severity === "workzone" ? "WORK" : "DELAY"}
+                {inc.severity === "major" ? "Major" : inc.severity === "workzone" ? "Work" : "Delay"}
               </span>
               <span className="inc-item-body">
                 <span className="inc-item-route">
                   {inc.route}
-                  {inc.mileMarker ? ` · MM ${inc.mileMarker}` : ""}
+                  {inc.mileMarker ? `, mile ${inc.mileMarker}` : ""}
                 </span>
-                <span className="inc-item-impact">{inc.shortImpact}</span>
+                <span className="inc-item-impact">{inc.shortImpact.replaceAll(" · ", ", ")}</span>
               </span>
             </button>
           ))}
@@ -110,14 +79,14 @@ export default function IncidentSummaryCard({
                   onClick={() => onSelectIncident?.(inc)}
                 >
                   <span className={"inc-sev-pill sev-" + inc.severity}>
-                    {inc.severity === "workzone" ? "WORK" : "MINOR"}
+                    {inc.severity === "workzone" ? "Work" : "Minor"}
                   </span>
                   <span className="inc-item-body">
                     <span className="inc-item-route">
                       {inc.route}
-                      {inc.mileMarker ? ` · MM ${inc.mileMarker}` : ""}
+                      {inc.mileMarker ? `, mile ${inc.mileMarker}` : ""}
                     </span>
-                    <span className="inc-item-impact">{inc.shortImpact}</span>
+                    <span className="inc-item-impact">{inc.shortImpact.replaceAll(" · ", ", ")}</span>
                   </span>
                 </button>
               ))}
@@ -128,29 +97,5 @@ export default function IncidentSummaryCard({
     </>
   );
 
-  if (!compactCollapsible) {
-    return <div className="inc-summary-card">{body}</div>;
-  }
-
-  return (
-    <div className={"inc-summary-card inc-compact" + (expanded ? " is-open" : "")}>
-      <button
-        type="button"
-        className="inc-compact-bar"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-      >
-        <span className={"inc-compact-icon " + (hasMajor ? "warn" : "ok")} aria-hidden="true">
-          {hasMajor ? "⚠" : "✓"}
-        </span>
-        <span className="inc-compact-text">{barText}</span>
-        <span className="cv-chev" aria-hidden="true">
-          ▾
-        </span>
-      </button>
-      <div className="cv-opt-detail" aria-hidden={!expanded}>
-        <div className="cv-opt-detail-inner inc-compact-body">{body}</div>
-      </div>
-    </div>
-  );
+  return <div className="inc-summary-card">{body}</div>;
 }

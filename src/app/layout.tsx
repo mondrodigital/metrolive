@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
+import "@fontsource-variable/overpass/wght.css";
 import "./globals.css";
+import "./panel.css";
 
 export const metadata: Metadata = {
   title: "Bestlane — Live 3D Transit, Traffic & Express Lanes",

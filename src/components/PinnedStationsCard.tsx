@@ -21,7 +21,6 @@ interface PinnedStationsCardProps {
   onSelectStation: (station: Station) => void;
   onUnpinStation: (code: string) => void;
   onQuickPin: (code: string) => void;
-  onClose?: () => void;
 }
 
 export default function PinnedStationsCard({
@@ -32,29 +31,11 @@ export default function PinnedStationsCard({
   onSelectStation,
   onUnpinStation,
   onQuickPin,
-  onClose,
 }: PinnedStationsCardProps) {
   return (
     <div className="pinned-card">
-      <div className="pinned-head">
-        <div>
-          <div className="pinned-kicker">HOME STATIONS · LEAVE NOW</div>
-          <div className="pinned-sub">Walk/drive buffer to platform</div>
-        </div>
-        {onClose && (
-          <button
-            type="button"
-            className="tp-icon-btn"
-            aria-label="Close pinned stations"
-            onClick={onClose}
-          >
-            ×
-          </button>
-        )}
-      </div>
-
       <div className="buffer-row" role="group" aria-label="Leave buffer minutes">
-        <span className="buffer-label">Buffer</span>
+        <span className="buffer-label">Time to reach platform</span>
         <div className="buffer-pills">
           {BUFFER_OPTIONS.map((m) => (
             <button
@@ -63,7 +44,7 @@ export default function PinnedStationsCard({
               className={"buffer-pill" + (leaveBufferMin === m ? " active" : "")}
               onClick={() => onChangeBuffer(m)}
             >
-              {m}m
+              {m} min
             </button>
           ))}
         </div>
@@ -72,11 +53,11 @@ export default function PinnedStationsCard({
       {pinnedStations.length === 0 ? (
         <div className="pinned-empty">
           <p className="pinned-empty-text">
-            Pin up to 2 home stations for instant live next-train countdowns and &ldquo;Leave in X min&rdquo; timing.
+            Pin the station you use most to see when to leave for the next train.
           </p>
           <div className="pinned-quick-row">
             <button type="button" className="tolls-chip" onClick={() => onQuickPin("K08")}>
-              + Pin Vienna/Fairfax
+              + Pin Vienna
             </button>
             <button type="button" className="tolls-chip" onClick={() => onQuickPin("C05")}>
               + Pin Rosslyn

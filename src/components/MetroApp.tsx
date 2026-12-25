@@ -9,7 +9,6 @@ import {
   cumulative,
   despikePath,
   formatDistance,
-  formatEasternClock,
   haversine,
   nearestDistOnPath,
   samplePath,
@@ -23,19 +22,17 @@ import {
   VIVID_LINE_COLOR,
   makeCar,
 } from "@/lib/train-model";
-import {
-  TollsPanel,
-  heatColor,
-  formatPrice,
-  type TollSnapshot,
-} from "@/components/TollsPanel";
+import { formatPrice, heatColor } from "@/lib/toll-format";
 import type { TollsPayload } from "@/lib/tolls-service";
-import type { CorridorId } from "@/lib/toll-corridors";
+import { PRESET_PLACES, QUICK_DEST_IDS, type CorridorId } from "@/lib/toll-corridors";
 import type { TrafficCamera, TrafficIncident, TrafficPayload } from "@/lib/traffic-service";
 import type { CommutePayload } from "@/app/api/commute/route";
-import ComparePanel from "@/components/ComparePanel";
-import QuickGlanceStrip from "@/components/QuickGlanceStrip";
-import type { SelectedAddress } from "@/components/AddressPicker";
+import { CITY } from "@/lib/city";
+import GlancePanel, { type PanelView, type Section, type SheetSize } from "@/components/GlancePanel";
+import MapControls, { type ThemePref } from "@/components/MapControls";
+import MetroDetail from "@/components/MetroDetail";
+import SearchView, { type SearchResult } from "@/components/SearchView";
+import TripView, { type PlaceForm, type TripPoint } from "@/components/TripView";
 import {
   emptySavedPlaces,
   loadSavedPlaces,
@@ -43,7 +40,6 @@ import {
   type SavedPlacesStore,
 } from "@/lib/saved-places";
 import LiveCameraPlayer from "@/components/LiveCameraPlayer";
-import PinnedStationsCard from "@/components/PinnedStationsCard";
 import type { StationInfoPayload } from "@/app/api/station-info/route";
 import type { Prediction } from "@/lib/types";
 import {
@@ -143,17 +139,6 @@ function lerpAngle(current: number, target: number, alpha: number): number {
   return (current + diff * alpha + 360) % 360;
 }
 
-function formatEasternDate(date = new Date()): string {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York",
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  }).format(date);
-}
-
-type ThemePref = "auto" | "day" | "night";
-
 function resolveEasternTheme(pref: ThemePref): "day" | "night" {
   if (pref === "day" || pref === "night") return pref;
   try {
@@ -178,6 +163,16 @@ const DEFAULT_CAMERA = {
   pitch: 56,
   bearing: -16,
 };
+
+const DEFAULT_TRIP: { from: TripPoint; to: TripPoint } = {
+  from: { label: "Fairfax, VA" },
+  to: { label: "Downtown DC" },
+};
+
+const samePlace = (a: TripPoint, b: TripPoint) =>
+  a.lat !== undefined && b.lat !== undefined
+    ? Math.abs(a.lat - b.lat) < 1e-5 && Math.abs((a.lon ?? 0) - (b.lon ?? 0)) < 1e-5
+    : a.label === b.label;
 
 export default function MetroApp() {
   const mapNode = useRef<HTMLDivElement>(null);
@@ -231,8 +226,6 @@ export default function MetroApp() {
   const followPadActiveRef = useRef(false);
 
   const [ready, setReady] = useState(false);
-  const [clock, setClock] = useState("");
-  const [dateStr, setDateStr] = useState("");
   const [mode, setMode] = useState<Mode>("simulated");
   const [age, setAge] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -243,14 +236,15 @@ export default function MetroApp() {
   const [tick, setTick] = useState(0);
   const [stationFocus, setStationFocus] = useState<Station | null>(null);
   const [zoom, setZoom] = useState(DEFAULT_CAMERA.zoom);
-  const [is3D, setIs3D] = useState(true);
-  const [mobileCompact, setMobileCompact] = useState(false);
-  const [hudOpen, setHudOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<"metro" | "compare" | "tolls">("metro");
-  const viewModeRef = useRef<"metro" | "compare" | "tolls">("metro");
+  const [sheet, setSheet] = useState<SheetSize>("glance");
+  const [panelView, setPanelView] = useState<PanelView>("glance");
+  const [placeForm, setPlaceForm] = useState<PlaceForm | null>(null);
+  const [section, setSection] = useState<Section | null>(null);
+  // What the map draws. The panel always shows both car and Metro information.
+  const [mapLayer, setMapLayer] = useState<"trains" | "roads">("trains");
+  const mapLayerRef = useRef<"trains" | "roads">("trains");
   const [pinnedCodes, setPinnedCodes] = useState<string[]>([]);
   const [leaveBufferMin, setLeaveBufferMin] = useState<number>(8);
-  const [pinnedOpen, setPinnedOpen] = useState(false);
   const [pinnedPredictions, setPinnedPredictions] = useState<Record<string, Prediction[]>>({});
   const [stationPredictions, setStationPredictions] = useState<Prediction[]>([]);
   const [stationInfo, setStationInfo] = useState<StationInfoPayload | null>(null);
@@ -260,18 +254,17 @@ export default function MetroApp() {
   const [toast, setToast] = useState<string | null>(null);
   const pendingDeepLinkRef = useRef<{ train?: string; station?: string } | null>(null);
   const [tollsData, setTollsData] = useState<TollsPayload | null>(null);
+  const [tollsDown, setTollsDown] = useState(false);
+  const [trafficDown, setTrafficDown] = useState(false);
   const [commuteData, setCommuteData] = useState<CommutePayload | null>(null);
   const [commuteLoading, setCommuteLoading] = useState(false);
   const [commuteError, setCommuteError] = useState<string | null>(null);
-  const [fromInput, setFromInput] = useState("Fairfax, VA");
-  const [toInput, setToInput] = useState("Downtown DC");
+  const [trip, setTrip] = useState<{ from: TripPoint; to: TripPoint }>(DEFAULT_TRIP);
+  const tripRef = useRef(trip);
+  const commuteReqRef = useRef(0);
   const [savedPlaces, setSavedPlaces] = useState<SavedPlacesStore>(emptySavedPlaces);
-  const [commuteReversed, setCommuteReversed] = useState(false);
-  const [pinnedOrigin, setPinnedOrigin] = useState<SelectedAddress | null>(null);
-  const [pinnedDest, setPinnedDest] = useState<SelectedAddress | null>(null);
   const abMarkersRef = useRef<{ from?: maplibregl.Marker; to?: maplibregl.Marker }>({});
   const [dirGroup, setDirGroup] = useState<"eb-nb" | "wb-sb">("eb-nb");
-  const [tollHistory, setTollHistory] = useState<Record<string, TollSnapshot[]>>({});
   const [trafficData, setTrafficData] = useState<TrafficPayload | null>(null);
   const [showCameras, setShowCameras] = useState(false);
   const [showIncidents, setShowIncidents] = useState(true);
@@ -279,13 +272,12 @@ export default function MetroApp() {
   const [selectedIncident, setSelectedIncident] = useState<TrafficIncident | null>(null);
   const [camRefreshKey, setCamRefreshKey] = useState<number>(() => Date.now());
   const [alerts, setAlerts] = useState<ServiceAlert[]>([]);
-  const [alertsOpen, setAlertsOpen] = useState(false);
   const [themePref, setThemePref] = useState<ThemePref>("auto");
   const [resolvedTheme, setResolvedTheme] = useState<"day" | "night">(() => resolveEasternTheme("auto"));
   const resolvedThemeRef = useRef<"day" | "night">(resolvedTheme);
   const [error, setError] = useState<string | null>(null);
 
-  // Read ?theme=day|night|auto on mount & default mobile Tolls to compact drawer
+  // Read ?theme=day|night|auto on mount
   useEffect(() => {
     try {
       const sp = new URLSearchParams(window.location.search);
@@ -295,9 +287,6 @@ export default function MetroApp() {
         const resolved = resolveEasternTheme(t);
         resolvedThemeRef.current = resolved;
         setResolvedTheme(resolved);
-      }
-      if (window.innerWidth <= 680 && sp.get("mode") === "tolls") {
-        setMobileCompact(true);
       }
     } catch {
       // ignore
@@ -336,7 +325,7 @@ export default function MetroApp() {
     return cum;
   }
 
-  const results = useMemo(() => {
+  const results = useMemo<SearchResult[]>(() => {
     const net = networkRef.current;
     if (!net || query.trim().length < 1) return [];
     const rawQ = query.trim();
@@ -402,15 +391,7 @@ export default function MetroApp() {
   }, [query, ready, tick]);
 
   useEffect(() => {
-    const updateClock = () => {
-      setClock(formatEasternClock());
-      setDateStr(formatEasternDate());
-    };
-    updateClock();
-    const id = window.setInterval(() => {
-      updateClock();
-      setAge((n) => n + 1);
-    }, 1000);
+    const id = window.setInterval(() => setAge((n) => n + 1), 1000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -422,13 +403,15 @@ export default function MetroApp() {
         document.activeElement?.tagName !== "TEXTAREA"
       ) {
         e.preventDefault();
-        searchInputRef.current?.focus();
+        setPanelView("search");
+        setSheet("full");
       } else if (e.key === "Escape") {
         setQuery("");
         setSelectedId(null);
         setStationFocus(null);
         setInfoOpen(false);
-        searchInputRef.current?.blur();
+        setPanelView("glance");
+        setSheet((cur) => (cur === "full" ? "glance" : cur));
       }
     };
     window.addEventListener("keydown", onKey);
@@ -471,8 +454,46 @@ export default function MetroApp() {
   }, [rideAlong]);
 
   useEffect(() => {
-    viewModeRef.current = viewMode;
-  }, [viewMode]);
+    mapLayerRef.current = mapLayer;
+  }, [mapLayer]);
+
+  // Focus search as soon as it opens
+  useEffect(() => {
+    if (panelView === "search") searchInputRef.current?.focus();
+  }, [panelView]);
+
+  // Publish the sheet height so map controls and attribution sit just above it
+  useEffect(() => {
+    const el = document.querySelector<HTMLElement>(".bl-panel");
+    if (!el) return;
+    const obs = new ResizeObserver(() => {
+      document.documentElement.style.setProperty("--sheet-h", `${el.offsetHeight}px`);
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  /** Pixels of map covered by the header and panel. */
+  function mapInsets(): { top: number; bottom: number; left: number; right: number } {
+    const panel = document.querySelector<HTMLElement>(".bl-panel");
+    if (window.innerWidth > 680) {
+      return { top: 24, bottom: 76, left: (panel?.getBoundingClientRect().right ?? 0) + 12, right: 24 };
+    }
+    // Frame against the glance height even while details are open over the map.
+    const sheetH = Math.min(panel?.offsetHeight ?? 0, window.innerHeight * 0.5);
+    return { top: 68, bottom: sheetH + 56, left: 12, right: 12 };
+  }
+
+  /** Moves a camera target into the part of the map the panel doesn't cover. */
+  function insetOffset(): [number, number] {
+    const i = mapInsets();
+    return [(i.left - i.right) / 2, (i.top - i.bottom) / 2];
+  }
+
+  function padded(extra: number): { top: number; bottom: number; left: number; right: number } {
+    const i = mapInsets();
+    return { top: i.top + extra, bottom: i.bottom + extra, left: i.left + extra, right: i.right + extra };
+  }
 
   useEffect(() => {
     orbitRef.current = orbiting;
@@ -497,18 +518,11 @@ export default function MetroApp() {
     const themeParam = params.get("theme");
     const trainParam = params.get("train");
     const stationParam = params.get("station");
-    const fromParam = params.get("from");
-    const toParam = params.get("to");
-
     if (themeParam === "day" || themeParam === "night") {
       setThemePref(themeParam);
     }
-    if (fromParam) setFromInput(fromParam);
-    if (toParam) setToInput(toParam);
-    if (modeParam === "compare" || modeParam === "tolls" || modeParam === "metro") {
-      setViewMode(modeParam);
-      if (modeParam !== "metro") setHudOpen(true);
-    }
+    if (modeParam === "compare" || modeParam === "tolls") setMapLayer("roads");
+    if (modeParam === "tolls") setSection("history");
     if (trainParam || stationParam) {
       pendingDeepLinkRef.current = {
         train: trainParam || undefined,
@@ -603,139 +617,75 @@ export default function MetroApp() {
     };
   }, [stationFocus]);
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    try {
-      const saved = window.localStorage.getItem("metro-live-toll-history-v1");
-      if (saved) setTollHistory(JSON.parse(saved));
-    } catch {
-      // ignore storage errors
-    }
-    const params = new URLSearchParams(window.location.search);
-    if (params.get("mode") === "tolls") {
-      setViewMode("tolls");
-      const toParam = params.get("to");
-      const fromParam = params.get("from");
-      if (fromParam) setFromInput(fromParam);
-      if (toParam) setToInput(toParam);
-    }
-  }, []);
-
   async function fetchTolls() {
     try {
       const r = await fetch("/api/tolls", { cache: "no-store" });
-      if (!r.ok) return;
+      if (!r.ok) throw new Error("tolls unavailable");
       const data = (await r.json()) as TollsPayload;
       setTollsData(data);
-      const now = Date.now();
-      setTollHistory((prev) => {
-        const next = { ...prev };
-        for (const c of data.corridors) {
-          for (const [dg, dir] of [
-            ["eb-nb", c.ebOrNb],
-            ["wb-sb", c.wbOrSb],
-          ] as const) {
-            if (dir.headlinePrice === null) continue;
-            const k = `${c.id}:${dg}`;
-            const arr = [...(next[k] || [])];
-            const last = arr[arr.length - 1];
-            if (!last || now - last.ts >= 45_000 || last.price !== dir.headlinePrice) {
-              arr.push({ ts: now, price: dir.headlinePrice });
-              next[k] = arr.slice(-30);
-            }
-          }
-        }
-        try {
-          window.localStorage.setItem("metro-live-toll-history-v1", JSON.stringify(next));
-        } catch {
-          // ignore
-        }
-        return next;
-      });
+      setTollsDown(false);
     } catch {
-      // keep previous data
+      // Keep the last prices; the panel only reports an outage if it never got any
+      setTollsDown(true);
     }
   }
 
-  async function fetchCommute(
-    fromVal?: string,
-    toVal?: string,
-    coords?: { fromLat?: number; fromLon?: number; toLat?: number; toLon?: number }
-  ) {
-    const f = (fromVal ?? fromInput).trim() || "Fairfax, VA";
-    const t = (toVal ?? toInput).trim() || "Downtown DC";
-    setCommuteLoading(true);
-    setCommuteError(null);
+  /** Runs the comparison for the current trip. Quiet refreshes keep the last answer on screen. */
+  async function fetchCommute({ quiet = false }: { quiet?: boolean } = {}) {
+    const { from, to } = tripRef.current;
+    const req = ++commuteReqRef.current;
+    if (!quiet) {
+      setCommuteLoading(true);
+      setCommuteError(null);
+    }
     try {
-      const qs = new URLSearchParams({ from: f, to: t });
-      if (coords?.fromLat !== undefined && coords?.fromLon !== undefined) {
-        qs.set("fromLat", String(coords.fromLat));
-        qs.set("fromLon", String(coords.fromLon));
+      const qs = new URLSearchParams({ from: from.label, to: to.label });
+      if (from.lat !== undefined && from.lon !== undefined) {
+        qs.set("fromLat", String(from.lat));
+        qs.set("fromLon", String(from.lon));
       }
-      if (coords?.toLat !== undefined && coords?.toLon !== undefined) {
-        qs.set("toLat", String(coords.toLat));
-        qs.set("toLon", String(coords.toLon));
+      if (to.lat !== undefined && to.lon !== undefined) {
+        qs.set("toLat", String(to.lat));
+        qs.set("toLon", String(to.lon));
       }
       const r = await fetch(`/api/commute?${qs.toString()}`, { cache: "no-store" });
       const json = await r.json();
-      if (!r.ok) {
-        setCommuteError(json.error || "Could not calculate commute");
-        return;
-      }
+      // A newer trip was picked while this one was loading
+      if (req !== commuteReqRef.current) return;
+      if (!r.ok) throw new Error("commute unavailable");
       const data = json as CommutePayload;
       setCommuteData(data);
-      // Record route-level live toll snapshot
-      if (data.express.totalToll !== null) {
-        const routeKey = `route:${f.toLowerCase()}->${t.toLowerCase()}`;
-        const now = Date.now();
-        setTollHistory((prev) => {
-          const arr = [...(prev[routeKey] || [])];
-          const last = arr[arr.length - 1];
-          if (!last || now - last.ts >= 45_000 || last.price !== data.express.totalToll) {
-            arr.push({ ts: now, price: data.express.totalToll! });
-          }
-          const next = { ...prev, [routeKey]: arr.slice(-30) };
-          try {
-            window.localStorage.setItem("metro-live-toll-history-v1", JSON.stringify(next));
-          } catch {
-            // ignore
-          }
-          return next;
-        });
-      }
-      // Auto-select direction group matching the route
+      setCommuteError(null);
+      if (quiet) return;
       const firstSeg = data.express.segments[0];
       if (firstSeg) {
         setDirGroup(firstSeg.direction === "EB" || firstSeg.direction === "NB" ? "eb-nb" : "wb-sb");
       }
-      // Smoothly frame the route on map if in tolls mode
-      const map = mapRef.current;
-      if (map && (viewModeRef.current === "tolls" || viewModeRef.current === "compare") && data.routeCoords.length >= 2) {
-        let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
-        for (const [lon, lat] of data.routeCoords) {
-          if (lon < minLon) minLon = lon;
-          if (lon > maxLon) maxLon = lon;
-          if (lat < minLat) minLat = lat;
-          if (lat > maxLat) maxLat = lat;
-        }
-        const isDesktop = window.innerWidth > 680;
-        map.fitBounds(
-          [[minLon, minLat], [maxLon, maxLat]],
-          {
-            padding: isDesktop
-              ? { top: 70, bottom: 90, left: 370, right: 70 }
-              : { top: Math.round(window.innerHeight * 0.56), bottom: 86, left: 28, right: 28 },
-            pitch: 42,
-            maxZoom: 12.6,
-            duration: 950,
-          }
-        );
-      }
+      if (mapLayerRef.current === "roads") frameRoute(data);
     } catch {
-      setCommuteError("Network error while checking commute");
+      if (req === commuteReqRef.current && !quiet) {
+        setCommuteData(null);
+        setCommuteError("unavailable");
+      }
     } finally {
-      setCommuteLoading(false);
+      if (req === commuteReqRef.current) setCommuteLoading(false);
     }
+  }
+
+  function frameRoute(data: CommutePayload | null) {
+    const map = mapRef.current;
+    if (!map || !data || data.routeCoords.length < 2) return;
+    const bounds = new maplibregl.LngLatBounds();
+    for (const c of data.routeCoords) bounds.extend(c);
+    // Extra room so the A and B labels clear the panel
+    map.fitBounds(bounds, { padding: padded(window.innerWidth > 680 ? 72 : 36), pitch: 42, maxZoom: 12.6, duration: 950 });
+  }
+
+  function startTrip(from: TripPoint, to: TripPoint) {
+    const next = { from, to };
+    tripRef.current = next;
+    setTrip(next);
+    void fetchCommute();
   }
 
   function handleUpdateSavedPlaces(next: SavedPlacesStore) {
@@ -743,97 +693,63 @@ export default function MetroApp() {
     saveSavedPlaces(next);
   }
 
-  function panToPins(origin: SelectedAddress | null, dest: SelectedAddress | null) {
-    const map = mapRef.current;
-    if (!map) return;
-    const isDesktop = window.innerWidth > 680;
-    if (origin && dest) {
-      const minLon = Math.min(origin.lon, dest.lon);
-      const maxLon = Math.max(origin.lon, dest.lon);
-      const minLat = Math.min(origin.lat, dest.lat);
-      const maxLat = Math.max(origin.lat, dest.lat);
-      map.fitBounds(
-        [[minLon, minLat], [maxLon, maxLat]],
-        {
-          padding: isDesktop
-            ? { top: 115, bottom: 90, left: hudOpen ? 385 : 80, right: 80 }
-            : { top: 130, bottom: hudOpen ? Math.round(window.innerHeight * 0.56) : 95, left: 36, right: 36 },
-          pitch: 42,
-          maxZoom: 13.4,
-          duration: 850,
-        }
-      );
-    } else {
-      const pt = origin || dest;
-      if (pt) {
-        map.easeTo({
-          center: [pt.lon, pt.lat],
-          zoom: Math.max(map.getZoom(), 13.2),
-          pitch: 45,
-          duration: 750,
-          essential: true,
-        });
-      }
-    }
+  function handleSelectSavedDest(store: SavedPlacesStore, destId: string) {
+    const dest = store.destinations.find((d) => d.id === destId);
+    handleUpdateSavedPlaces({ ...store, activeDestId: destId });
+    if (dest) startTrip(store.home ?? trip.from, dest);
   }
 
-  function handlePickOriginPin(addr: SelectedAddress) {
-    setPinnedOrigin(addr);
-    panToPins(addr, pinnedDest || (commuteData?.to ? { label: commuteData.to.label, lat: commuteData.to.lat, lon: commuteData.to.lon } : null));
+  function showRoads() {
+    setSelectedId(null);
+    setStationFocus(null);
+    setRideAlong(false);
+    setMapLayer("roads");
+    mapLayerRef.current = "roads";
   }
 
-  function handlePickDestPin(addr: SelectedAddress) {
-    setPinnedDest(addr);
-    panToPins(pinnedOrigin || (commuteData?.from ? { label: commuteData.from.label, lat: commuteData.from.lat, lon: commuteData.from.lon } : null), addr);
+  function selectIncident(inc: TrafficIncident) {
+    showRoads();
+    setSelectedCamera(null);
+    setSelectedIncident(inc);
+    const phone = window.innerWidth <= 680;
+    if (phone) setSheet("mini");
+    // On phones the incident card sits at the top, so keep the pin below it
+    flyTo(inc.lon, inc.lat, true, phone ? [0, 60] : insetOffset());
   }
 
-  function runSavedCommute(store: SavedPlacesStore, destId: string, reversed: boolean, fitMap: boolean) {
-    const dest = store.destinations.find((d) => d.id === destId) || store.destinations[0];
-    if (!store.home || !dest) return;
-    const fromPlace: SelectedAddress = reversed
-      ? { label: dest.label, lat: dest.lat, lon: dest.lon }
-      : { label: store.home.label, lat: store.home.lat, lon: store.home.lon };
-    const toPlace: SelectedAddress = reversed
-      ? { label: store.home.label, lat: store.home.lat, lon: store.home.lon }
-      : { label: dest.label, lat: dest.lat, lon: dest.lon };
-    setFromInput(fromPlace.label);
-    setToInput(toPlace.label);
-    setPinnedOrigin(fromPlace);
-    setPinnedDest(toPlace);
-    if (fitMap) {
-      panToPins(fromPlace, toPlace);
-    }
-    void fetchCommute(fromPlace.label, toPlace.label, {
-      fromLat: fromPlace.lat,
-      fromLon: fromPlace.lon,
-      toLat: toPlace.lat,
-      toLon: toPlace.lon,
-    });
+  function selectStation(st: Station) {
+    setQuery("");
+    setPanelView("glance");
+    setSheet("glance");
+    setOrbiting(false);
+    setRideAlong(false);
+    setSelectedId(null);
+    setMapLayer("trains");
+    setStationFocus(st);
+    flyTo(st.lon, st.lat, true);
   }
 
-  function handleSelectSavedDest(destId: string) {
-    const next: SavedPlacesStore = { ...savedPlaces, activeDestId: destId };
-    handleUpdateSavedPlaces(next);
-    runSavedCommute(next, destId, commuteReversed, viewModeRef.current !== "metro");
-  }
-
-  function handleToggleQuickGlanceReverse() {
-    const nextRev = !commuteReversed;
-    setCommuteReversed(nextRev);
-    const activeId = savedPlaces.activeDestId || savedPlaces.destinations[0]?.id;
-    if (activeId) {
-      runSavedCommute(savedPlaces, activeId, nextRev, viewModeRef.current !== "metro");
-    }
-  }
-
-  // Load saved places on mount and auto-fetch the active saved commute silently (keeps 3D map untouched!)
+  // Pick the opening trip: shared link, then saved places, then the default. Refresh it every 2 minutes.
   useEffect(() => {
     const loaded = loadSavedPlaces();
     setSavedPlaces(loaded);
-    if (loaded.home && loaded.destinations.length > 0) {
-      const activeId = loaded.activeDestId || loaded.destinations[0].id;
-      runSavedCommute(loaded, activeId, false, false);
+    const params = new URLSearchParams(window.location.search);
+    const fromParam = params.get("from");
+    const toParam = params.get("to");
+    const dest =
+      loaded.destinations.find((d) => d.id === loaded.activeDestId) ?? loaded.destinations[0];
+    if (fromParam || toParam) {
+      startTrip(
+        fromParam ? { label: fromParam } : DEFAULT_TRIP.from,
+        toParam ? { label: toParam } : DEFAULT_TRIP.to
+      );
+    } else {
+      startTrip(loaded.home ?? DEFAULT_TRIP.from, dest ?? DEFAULT_TRIP.to);
     }
+    const id = window.setInterval(() => {
+      if (!document.hidden) void fetchCommute({ quiet: true });
+    }, 120_000);
+    return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -841,15 +757,15 @@ export default function MetroApp() {
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
-    const showPins = viewMode === "compare" || viewMode === "tolls";
+    const showPins = mapLayer === "roads";
     const fromPt = showPins
-      ? pinnedOrigin || (commuteData?.from ? { label: commuteData.from.label, lat: commuteData.from.lat, lon: commuteData.from.lon } : null)
+      ? commuteData?.from ?? null
       : null;
     const toPt = showPins
-      ? pinnedDest || (commuteData?.to ? { label: commuteData.to.label, lat: commuteData.to.lat, lon: commuteData.to.lon } : null)
+      ? commuteData?.to ?? null
       : null;
 
-    const upsertMarker = (key: "from" | "to", pt: SelectedAddress | null) => {
+    const upsertMarker = (key: "from" | "to", pt: CommutePayload["from"] | null) => {
       const existing = abMarkersRef.current[key];
       if (!pt) {
         if (existing) {
@@ -879,16 +795,17 @@ export default function MetroApp() {
 
     upsertMarker("from", fromPt);
     upsertMarker("to", toPt);
-  }, [ready, viewMode, pinnedOrigin, pinnedDest, commuteData]);
+  }, [ready, mapLayer, commuteData]);
 
   async function fetchTraffic() {
     try {
       const r = await fetch("/api/traffic", { cache: "no-store" });
-      if (!r.ok) return;
+      if (!r.ok) throw new Error("traffic unavailable");
       const data = (await r.json()) as TrafficPayload;
       setTrafficData(data);
+      setTrafficDown(false);
     } catch {
-      // keep previous traffic data
+      setTrafficDown(true);
     }
   }
 
@@ -903,13 +820,12 @@ export default function MetroApp() {
       if (lat < minLat) minLat = lat;
       if (lat > maxLat) maxLat = lat;
     }
-    const isDesktop = window.innerWidth > 680;
+    showRoads();
+    setSheet((cur) => (cur === "full" && window.innerWidth <= 680 && section !== "history" ? "glance" : cur));
     map.fitBounds(
       [[minLon, minLat], [maxLon, maxLat]],
       {
-        padding: isDesktop
-          ? { top: 75, bottom: 95, left: 375, right: 75 }
-          : { top: 110, bottom: 95, left: 28, right: 28 },
+        padding: padded(28),
         pitch: 44,
         maxZoom: 12.8,
         duration: 950,
@@ -917,38 +833,29 @@ export default function MetroApp() {
     );
   }
 
+  // Prices and road reports feed the panel, so keep them fresh whichever map is showing
   useEffect(() => {
-    if (viewMode !== "tolls" && viewMode !== "compare") {
-      setSelectedCamera(null);
-      setSelectedIncident(null);
-      return;
-    }
-    if (viewMode === "tolls") {
-      setSelectedId(null);
-      setStationFocus(null);
-      setRideAlong(false);
-    }
     fetchTolls();
     fetchTraffic();
-    fetchCommute(fromInput, toInput, {
-      fromLat: pinnedOrigin?.lat,
-      fromLon: pinnedOrigin?.lon,
-      toLat: pinnedDest?.lat,
-      toLon: pinnedDest?.lon,
-    });
     const id = window.setInterval(() => {
       fetchTolls();
       fetchTraffic();
     }, 60_000);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewMode]);
+  }, []);
+
+  useEffect(() => {
+    if (mapLayer === "roads") return;
+    setSelectedCamera(null);
+    setSelectedIncident(null);
+  }, [mapLayer]);
 
   // Sync MapLibre toll corridor & commute route layers whenever mode/tolls/commute/dirGroup changes
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
-    const isTolls = viewMode === "tolls" || viewMode === "compare";
+    const isTolls = mapLayer === "roads";
     const tollLayerIds = [
       "toll-corridors-glow",
       "toll-corridors-casing",
@@ -1002,14 +909,14 @@ export default function MetroApp() {
           geometry: { type: "LineString", coordinates: commuteData.routeCoords },
         });
       }
-      if (viewMode === "compare" && commuteData?.metro?.metroPractical !== false && commuteData?.metro?.accessCoords?.length) {
+      if (commuteData?.metro?.metroPractical !== false && commuteData?.metro?.accessCoords?.length) {
         feats.push({
           type: "Feature",
           properties: { kind: "access" },
           geometry: { type: "LineString", coordinates: commuteData.metro.accessCoords },
         });
       }
-      if (viewMode === "compare" && commuteData?.metro?.metroPractical !== false && commuteData?.metro?.egressCoords?.length) {
+      if (commuteData?.metro?.metroPractical !== false && commuteData?.metro?.egressCoords?.length) {
         feats.push({
           type: "Feature",
           properties: { kind: "egress" },
@@ -1035,7 +942,7 @@ export default function MetroApp() {
                 properties: { color: "#38bdf8", kind: "to" },
                 geometry: { type: "Point", coordinates: [commuteData.to.lon, commuteData.to.lat] },
               },
-              ...(viewMode === "compare" && commuteData.metro?.originStation
+              ...(commuteData.metro?.originStation
                 ? [
                     {
                       type: "Feature" as const,
@@ -1059,7 +966,7 @@ export default function MetroApp() {
           : [],
       });
     }
-  }, [ready, viewMode, tollsData, commuteData, dirGroup]);
+  }, [ready, mapLayer, tollsData, commuteData, dirGroup]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1113,6 +1020,9 @@ export default function MetroApp() {
         addStations(map, net);
         addTollLayers(map);
         addTrainLayer(map);
+        // Same opening shot as always, centered in the open part of the map
+        map.easeTo({ center: DEFAULT_CAMERA.center, offset: insetOffset(), duration: 0 });
+        if (mapLayerRef.current === "roads") focusRegionRoads();
         setReady(true);
         setTick((n) => n + 1);
       });
@@ -1129,7 +1039,6 @@ export default function MetroApp() {
           followZoomRef.current = clampFollowZoom(map.getZoom());
         }
       });
-      map.on("pitch", () => setIs3D(map.getPitch() > 10));
       map.on("dragstart", (ev) => {
         if (ev.originalEvent && rideRef.current) setRideAlong(false);
       });
@@ -2384,13 +2293,11 @@ export default function MetroApp() {
       return r.width > 0 && r.height > 0 ? r : null;
     };
     let topEdge = 0;
-    for (const sel of [".top-float-bar", ".following-pill"]) {
+    for (const sel of [".bl-header", ".following-pill"]) {
       const r = visible(document.querySelector(sel));
       if (r) topEdge = Math.max(topEdge, r.bottom - mapTop);
     }
     let bottomEdge = H;
-    const dock = visible(document.querySelector(".bottom-dock"));
-    if (dock) bottomEdge = Math.min(bottomEdge, dock.top - mapTop);
     const card = visible(document.querySelector(".detail-card"));
     // Only count the detail card when it is a bottom sheet (spans the width, sits in the lower part).
     if (card && card.width > W * 0.6 && card.top - mapTop > H * 0.3) {
@@ -2409,11 +2316,12 @@ export default function MetroApp() {
     return { top: Math.round(top), bottom: Math.round(bottom), left: 0, right: 0 };
   }
 
-  function flyTo(lon: number, lat: number, close = false) {
+  function flyTo(lon: number, lat: number, close = false, offset = insetOffset()) {
     mapRef.current?.easeTo({
       center: [lon, lat],
       zoom: close ? 15.6 : 13.4,
       pitch: close ? 58 : 54,
+      offset,
       duration: 1200,
       essential: true,
     });
@@ -2426,7 +2334,17 @@ export default function MetroApp() {
       zoom: DEFAULT_CAMERA.zoom,
       pitch: DEFAULT_CAMERA.pitch,
       bearing: DEFAULT_CAMERA.bearing,
+      offset: insetOffset(),
       duration: 1100,
+      essential: true,
+    });
+  }
+
+  function focusRegionRoads() {
+    mapRef.current?.easeTo({
+      ...TOLLS_CAMERA,
+      offset: insetOffset(),
+      duration: 950,
       essential: true,
     });
   }
@@ -2451,11 +2369,9 @@ export default function MetroApp() {
             best = station;
           }
         }
-        setStationFocus(best);
-        setSelectedId(null);
-        flyTo(best.lon, best.lat, true);
+        selectStation(best);
       },
-      () => resetCoreView(),
+      () => showToast("Turn on location access to find your nearest station"),
     );
   }
 
@@ -2519,7 +2435,6 @@ export default function MetroApp() {
     const pitch = preset === "top" ? 0 : preset === "3d" ? 54 : 68;
     map.easeTo({ pitch, duration: 650, essential: true });
     setCameraPreset(preset);
-    setIs3D(pitch > 10);
   }
 
   function rotateBy(deltaDeg: number) {
@@ -2537,6 +2452,7 @@ export default function MetroApp() {
       zoom: 10.6,
       pitch: 44,
       bearing: -10,
+      offset: insetOffset(),
       duration: 1000,
       essential: true,
     });
@@ -2550,13 +2466,10 @@ export default function MetroApp() {
       zoom: 11.4,
       pitch: 50,
       bearing: -8,
+      offset: insetOffset(),
       duration: 1000,
       essential: true,
     });
-  }
-
-  function toggle3D() {
-    setTiltPreset(is3D ? "top" : "3d");
   }
 
   function resetNorth() {
@@ -2579,7 +2492,7 @@ export default function MetroApp() {
       ),
     );
     map.fitBounds(bounds, {
-      padding: 70,
+      padding: padded(30),
       pitch: 42,
       duration: 1200,
       maxZoom: 12.2,
@@ -2588,7 +2501,6 @@ export default function MetroApp() {
 
   const visibleTrains = trainsRef.current.filter((t) => filters[t.line]);
   const map = mapRef.current;
-  const anyFiltered = LINE_ORDER.some((c) => !filters[c]);
 
   const approaching =
     stationFocus && network
@@ -2703,6 +2615,7 @@ export default function MetroApp() {
     const w = window.innerWidth;
     const h = window.innerHeight;
     const placed: { x: number; y: number }[] = [];
+    const inset = mapInsets();
     const minDist = zoom >= 14.4 ? 86 : zoom >= 13.0 ? 115 : 135;
     const maxLabels = zoom >= 14.4 ? 14 : zoom >= 13.0 ? 8 : 6;
 
@@ -2718,8 +2631,7 @@ export default function MetroApp() {
       if (zoom < 13.9 && station.lineCodes.length < 2) continue;
 
       const p = map.project([station.lon, station.lat]);
-      if (p.x < 40 || p.y < 50 || p.x > w - 40 || p.y > h - 85) continue;
-      if (w > 680 && p.x < 318 && p.y < 235) continue;
+      if (p.x < inset.left + 40 || p.y < inset.top + 24 || p.x > w - 40 || p.y > h - inset.bottom - 8) continue;
       if (
         placed.some((other) => Math.hypot(other.x - p.x, other.y - p.y) < minDist)
       ) {
@@ -2737,6 +2649,7 @@ export default function MetroApp() {
     if (!ready || !map || typeof window === "undefined") return [];
     const w = window.innerWidth;
     const h = window.innerHeight;
+    const inset = mapInsets();
     const latOff = lateralTrackOffsetM(zoom);
     const placed: { x: number; y: number }[] = [];
     const out: { train: ViewTrain; x: number; y: number }[] = [];
@@ -2757,8 +2670,13 @@ export default function MetroApp() {
         latOff,
       );
       const p = map.project([lon, lat]);
-      if (p.x < 30 || p.y < 40 || p.x > w - 30 || p.y > h - 85) continue;
-      if (w > 680 && p.x < 318 && p.y < 235 && train.id !== selectedId) continue;
+      if (p.x < 30 || p.y < 40 || p.x > w - 30 || p.y > h - 40) continue;
+      if (
+        train.id !== selectedId &&
+        (p.x < inset.left + 50 || p.y < inset.top || p.y > h - inset.bottom)
+      ) {
+        continue;
+      }
       if (
         train.id !== selectedId &&
         placed.some((other) => Math.hypot(other.x - p.x, other.y - p.y) < 96)
@@ -2774,11 +2692,10 @@ export default function MetroApp() {
 
   const visibleTollPills = useMemo(() => {
     const map = mapRef.current;
-    if (!map || !ready || (viewMode !== "tolls" && viewMode !== "compare") || !tollsData) return [];
+    if (!map || !ready || mapLayer !== "roads" || !tollsData) return [];
     const w = map.getCanvas().clientWidth;
     const h = map.getCanvas().clientHeight;
-    const leftSafe = w > 680 ? 355 : 24;
-    const topSafe = w > 680 ? 52 : mobileCompact ? 116 : Math.round(h * 0.52);
+    const inset = mapInsets();
     const placed: Array<{ x: number; y: number }> = [];
     const out: Array<{
       pill: TollsPayload["pills"][number];
@@ -2788,14 +2705,14 @@ export default function MetroApp() {
     for (const pill of tollsData.pills) {
       if (pill.directionGroup !== dirGroup) continue;
       const p = map.project([pill.lon, pill.lat]);
-      if (p.x < leftSafe || p.x > w - 70 || p.y < topSafe || p.y > h - 88) continue;
+      if (p.x < inset.left + 56 || p.x > w - 62 || p.y < inset.top + 14 || p.y > h - inset.bottom - 10) continue;
       if (placed.some((q) => Math.abs(q.x - p.x) < 126 && Math.abs(q.y - p.y) < 42)) continue;
       placed.push({ x: p.x, y: p.y });
       out.push({ pill, x: p.x, y: p.y });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, viewMode, tollsData, dirGroup, zoom, tick]);
+  }, [ready, mapLayer, tollsData, dirGroup, zoom, tick]);
 
   const affectedLines = useMemo(() => {
     const set = new Set<LineCode>();
@@ -2807,16 +2724,15 @@ export default function MetroApp() {
 
   const visibleIncidentPins = useMemo(() => {
     const map = mapRef.current;
-    if (!map || !ready || (viewMode !== "tolls" && viewMode !== "compare") || !showIncidents || !trafficData) return [];
+    if (!map || !ready || mapLayer !== "roads" || !showIncidents || !trafficData) return [];
     const w = map.getCanvas().clientWidth;
     const h = map.getCanvas().clientHeight;
-    const leftSafe = w > 680 ? 355 : 18;
-    const topSafe = w > 680 ? 48 : mobileCompact ? 112 : Math.round(h * 0.52);
+    const inset = mapInsets();
     const placed: Array<{ x: number; y: number }> = visibleTollPills.map((v) => ({ x: v.x, y: v.y }));
     const out: Array<{ incident: TrafficIncident; x: number; y: number }> = [];
     for (const inc of trafficData.incidents) {
       const p = map.project([inc.lon, inc.lat]);
-      if (p.x < leftSafe || p.x > w - 34 || p.y < topSafe || p.y > h - 86) continue;
+      if (p.x < inset.left + 14 || p.x > w - 34 || p.y < inset.top + 14 || p.y > h - inset.bottom - 10) continue;
       if (placed.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 38)) continue;
       placed.push({ x: p.x, y: p.y });
       out.push({ incident: inc, x: p.x, y: p.y });
@@ -2824,17 +2740,15 @@ export default function MetroApp() {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, viewMode, showIncidents, trafficData, visibleTollPills, mobileCompact, zoom, tick]);
+  }, [ready, mapLayer, showIncidents, trafficData, visibleTollPills, zoom, tick]);
 
   const visibleCameraPins = useMemo(() => {
     const map = mapRef.current;
-    if (!map || !ready || (viewMode !== "tolls" && viewMode !== "compare") || !showCameras || !trafficData) return [];
+    if (!map || !ready || mapLayer !== "roads" || !showCameras || !trafficData) return [];
     const w = map.getCanvas().clientWidth;
     const h = map.getCanvas().clientHeight;
     const isMobile = w <= 680;
-    const leftSafe = isMobile ? 22 : hudOpen ? 372 : 24;
-    const topSafe = isMobile ? 74 : 58;
-    const bottomSafe = isMobile ? (hudOpen ? Math.round(h * 0.44) : h - 108) : h - 86;
+    const inset = mapInsets();
     const minSpacing = isMobile ? 76 : zoom >= 12.2 ? 56 : zoom >= 10.8 ? 72 : 98;
     const maxPins = isMobile ? 7 : zoom >= 12.2 ? 18 : zoom >= 10.8 ? 12 : 8;
     const placed: Array<{ x: number; y: number }> = [
@@ -2844,7 +2758,7 @@ export default function MetroApp() {
     const out: Array<{ camera: TrafficCamera; x: number; y: number }> = [];
     for (const cam of trafficData.cameras) {
       const p = map.project([cam.lon, cam.lat]);
-      if (p.x < leftSafe || p.x > w - 34 || p.y < topSafe || p.y > bottomSafe) continue;
+      if (p.x < inset.left + 14 || p.x > w - 34 || p.y < inset.top + 14 || p.y > h - inset.bottom - 10) continue;
       const hitsPill = visibleTollPills.some((tp) => Math.abs(tp.x - p.x) < 82 && Math.abs(tp.y - p.y) < 34);
       if (hitsPill) continue;
       if (placed.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < minSpacing)) continue;
@@ -2854,181 +2768,157 @@ export default function MetroApp() {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, viewMode, showCameras, trafficData, visibleTollPills, visibleIncidentPins, mobileCompact, hudOpen, zoom, tick]);
+  }, [ready, mapLayer, showCameras, trafficData, visibleTollPills, visibleIncidentPins, zoom, tick]);
 
-  const activeSparkKey = commuteData
-    ? `route:${fromInput.trim().toLowerCase()}->${toInput.trim().toLowerCase()}`
-    : `i495:${dirGroup}`;
-  const activeSparkHistory =
-    tollHistory[activeSparkKey]?.length
-      ? tollHistory[activeSparkKey]
-      : tollHistory[`i495:${dirGroup}`] || [];
-  const activeSparkLabel = tollHistory[activeSparkKey]?.length
-    ? `Live trend · ${commuteData?.to.label.split(",")[0] || "Route"}`
-    : "Live trend · I-495 Express";
+  const detailOpen = Boolean(selected || stationFocus);
+
+  const activeSaved = savedPlaces.destinations.find(
+    (d) => samePlace(d, trip.to) || samePlace(d, trip.from)
+  );
+  const placeName = (pt: TripPoint) => {
+    if (savedPlaces.home && samePlace(savedPlaces.home, pt)) return "Home";
+    const saved = savedPlaces.destinations.find((d) => samePlace(d, pt));
+    return saved ? saved.name : pt.label.split(",")[0];
+  };
+  const quickPlaces = QUICK_DEST_IDS.flatMap((id) => PRESET_PLACES.filter((q) => q.id === id));
+  const suggestedStations = CITY.quickStationCodes.flatMap(
+    (code) => network?.stations.filter((st) => st.code === code) ?? []
+  );
+
+  const metroSummary = (() => {
+    const badge = alerts.length > 0 ? `${alerts.length} alert${alerts.length > 1 ? "s" : ""}` : null;
+    if (primaryPinnedChip) {
+      const name = primaryPinnedChip.station.name.split("/")[0];
+      const { leaveIn } = primaryPinnedChip;
+      if (leaveIn !== null) {
+        return { text: leaveIn <= 0 ? `Leave now for ${name}` : `Leave for ${name} in ${leaveIn} min`, badge };
+      }
+    }
+    if (mode !== "live") return { text: "Showing simulated trains", badge };
+    if (badge) {
+      const names = LINE_ORDER.filter((c) => affectedLines.has(c)).map((c) => LINE_META[c].name);
+      return { text: names.length ? `${names.join(", ")} affected` : "Service alert", badge };
+    }
+    return { text: "All lines running normally", badge };
+  })();
 
   return (
-    <div className="map-root">
+    <div className={"map-root bl-sheet-" + sheet + (detailOpen ? " bl-has-detail" : "")}>
       <div id="map" ref={mapNode} />
 
-      {/* Minimal Map-First Floating Top Bar */}
-      <header className="top-float-bar" aria-label="Bestlane quick bar">
-        <button
-          type="button"
-          className={"float-brand-btn" + (hudOpen ? " active" : "")}
-          onClick={() => {
-            setHudOpen((o) => !o);
-            setMobileCompact(false);
-          }}
-          title={hudOpen ? "Collapse panel" : "Expand panel"}
-        >
-          <span className="float-hamburger">{hudOpen ? "✕" : "☰"}</span>
-          <span className="hud-brand">
-            Bestlane
-            <span className="hud-brand-tag">DC</span>
-          </span>
-        </button>
-
-        <div className="float-mode-pills" role="tablist" aria-label="App mode">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === "metro"}
-            className={"float-mode-btn" + (viewMode === "metro" ? " active" : "")}
-            onClick={() => {
-              setViewMode("metro");
-              resetCoreView();
-            }}
-          >
-            Metro
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === "compare"}
-            className={"float-mode-btn" + (viewMode === "compare" ? " active" : "")}
-            onClick={() => {
-              setViewMode("compare");
-              setHudOpen(true);
-              setMobileCompact(false);
-              mapRef.current?.easeTo({
-                center: TOLLS_CAMERA.center,
-                zoom: 11.1,
-                pitch: 46,
-                bearing: -6,
-                duration: 950,
-                essential: true,
-              });
-            }}
-          >
-            Commute
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === "tolls"}
-            className={"float-mode-btn" + (viewMode === "tolls" ? " active" : "")}
-            onClick={() => {
-              setViewMode("tolls");
-              setHudOpen(true);
-              setMobileCompact(false);
-              mapRef.current?.easeTo({
-                center: TOLLS_CAMERA.center,
-                zoom: TOLLS_CAMERA.zoom,
-                pitch: TOLLS_CAMERA.pitch,
-                bearing: TOLLS_CAMERA.bearing,
-                duration: 1000,
-                essential: true,
-              });
-            }}
-          >
-            Tolls
-          </button>
-        </div>
-
-        <button
-          type="button"
-          className="float-icon-pill"
-          title="Search station or neighborhood (/)"
-          onClick={() => {
-            setViewMode("metro");
-            setHudOpen(true);
-            setMobileCompact(false);
-            window.setTimeout(() => searchInputRef.current?.focus(), 60);
-          }}
-        >
-          ⌕ <span className="float-hide-sm">Search</span>
-        </button>
-
-        <button
-          type="button"
-          className={"float-pin-pill" + (pinnedOpen ? " active" : "")}
-          onClick={() => setPinnedOpen((v) => !v)}
-          title="Pinned home stations & Leave Now mode"
-          aria-label="Pinned home stations"
-        >
-          <span>★</span>
-          {primaryPinnedChip ? (
-            <span className="float-hide-sm">
-              {primaryPinnedChip.station.name.split("/")[0].split("-")[0]}
-              {primaryPinnedChip.leaveIn !== null
-                ? ` · ${primaryPinnedChip.leaveIn <= 0 ? "Leave now" : `Leave ${primaryPinnedChip.leaveIn}m`}`
-                : primaryPinnedChip.nextMin !== null
-                ? ` · ${primaryPinnedChip.nextMin}m`
-                : ""}
-            </span>
+      <GlancePanel
+        size={sheet}
+        onSize={setSheet}
+        view={panelView}
+        onView={(v) => {
+          setPlaceForm(null);
+          setQuery("");
+          setPanelView(v);
+        }}
+        subview={
+          panelView === "trip" ? (
+            <TripView
+              key={placeForm === null ? "trip" : "place"}
+              from={trip.from}
+              to={trip.to}
+              savedPlaces={savedPlaces}
+              initialForm={placeForm}
+              onSubmitTrip={(from, to) => {
+                setPanelView("glance");
+                setSheet("glance");
+                showRoads();
+                startTrip(from, to);
+              }}
+              onSavePlaces={handleUpdateSavedPlaces}
+              onSavedPlace={(next) => {
+                setPanelView("glance");
+                setSheet("glance");
+                handleUpdateSavedPlaces(next);
+                const dest = next.destinations.find((d) => d.id === next.activeDestId);
+                startTrip(next.home ?? trip.from, dest ?? trip.to);
+              }}
+            />
           ) : (
-            <span className="float-hide-sm">Pin Home</span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          className={"float-alert-pill" + (alerts.length > 0 ? " has-alerts" : "")}
-          onClick={() => {
-            setHudOpen(true);
-            setViewMode("metro");
-            setAlertsOpen((o) => !o);
-          }}
-          title="WMATA Service Alerts"
-          aria-label={alerts.length > 0 ? `${alerts.length} Service Alerts` : "Service Normal"}
-        >
-          <span className={alerts.length > 0 ? "alert-dot" : "clear-dot"} />
-          <span className="float-hide-sm">
-            {alerts.length > 0 ? `${alerts.length} Alert${alerts.length > 1 ? "s" : ""}` : "Normal"}
-          </span>
-          {alerts.length > 0 && <span className="float-show-sm">{alerts.length}</span>}
-        </button>
-
-        <div className="theme-pill float-theme" role="group" aria-label="Map theme">
-          {(["auto", "day", "night"] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              className={"theme-btn" + (themePref === t ? " active" : "")}
-              onClick={() => setThemePref(t)}
-              title={t === "auto" ? "Auto Day/Night (ET)" : t === "day" ? "Day 3D mode" : "Night 3D mode"}
-            >
-              {t === "auto" ? "Auto" : t === "day" ? "☀" : "☾"}
-            </button>
-          ))}
-        </div>
-      </header>
-
-      {/* Compact Non-Intrusive Quick-Glance Commute Strip */}
-      <QuickGlanceStrip
+            <SearchView
+              inputRef={searchInputRef}
+              query={query}
+              results={results}
+              suggested={suggestedStations}
+              onQuery={setQuery}
+              onPickStation={selectStation}
+              onPickTrain={(t) => {
+                setQuery("");
+                setPanelView("glance");
+                setSheet("glance");
+                setOrbiting(false);
+                setStationFocus(null);
+                setMapLayer("trains");
+                setSelectedId(t.id);
+                setRideAlong(true);
+                flyTo(t.lon, t.lat, true);
+              }}
+            />
+          )
+        }
         savedPlaces={savedPlaces}
+        quickPlaces={quickPlaces}
+        activePlaceId={activeSaved?.id ?? null}
+        tripLabel={{ from: placeName(trip.from), to: placeName(trip.to) }}
+        onPickSaved={(id) => handleSelectSavedDest(savedPlaces, id)}
+        onPickQuick={(q) => startTrip(trip.from, { label: q.label, lat: q.lat, lon: q.lon })}
+        onAddPlace={() => {
+          setPlaceForm(savedPlaces.home ? "new" : "home");
+          setPanelView("trip");
+          setSheet("full");
+        }}
+        onSwap={() => startTrip(trip.to, trip.from)}
+        onShare={() => copyShareLink({ mode: "compare", from: trip.from.label, to: trip.to.label })}
         commute={commuteData}
         commuteLoading={commuteLoading}
-        reversed={commuteReversed}
-        hudOpen={hudOpen}
-        onSelectDest={handleSelectSavedDest}
-        onToggleReverse={handleToggleQuickGlanceReverse}
-        onOpenCompare={() => {
-          setViewMode("compare");
-          setHudOpen(true);
-          setMobileCompact(false);
+        commuteError={commuteError}
+        onRetry={() => void fetchCommute()}
+        onOpenLane={() => {
+          if (window.innerWidth <= 680) setSheet("full");
+          showRoads();
+          frameRoute(commuteData);
         }}
+        tolls={tollsData}
+        tollsDown={tollsDown}
+        dirGroup={dirGroup}
+        onDirGroupChange={setDirGroup}
+        onFocusCorridor={focusCorridor}
+        traffic={trafficData}
+        trafficDown={trafficDown}
+        onSelectIncident={selectIncident}
+        showCameras={showCameras}
+        onToggleCameras={() => {
+          setShowCameras((v) => !v);
+          if (!showCameras) {
+            showRoads();
+            if (window.innerWidth <= 680) setSheet("mini");
+          }
+        }}
+        section={section}
+        onSection={setSection}
+        metroSummary={metroSummary}
+        metroDetail={
+          <MetroDetail
+            live={mode === "live"}
+            trainCount={visibleTrains.length}
+            ageSec={age}
+            alerts={alerts}
+            pinnedStations={pinnedStations}
+            predictionsByStation={pinnedPredictions}
+            leaveBufferMin={leaveBufferMin}
+            onChangeBuffer={updateLeaveBuffer}
+            onSelectStation={selectStation}
+            onTogglePin={togglePinStation}
+            onFindStation={() => {
+              setPanelView("search");
+              setSheet("full");
+            }}
+          />
+        }
       />
 
       {/* Following Train Floating Pill */}
@@ -3044,8 +2934,8 @@ export default function MetroApp() {
             {LINE_LETTER[selected.line]}
           </span>
           <span className="following-text">
-            Following {LINE_META[selected.line].name}
-            {selected.trainNumber ? ` #${selected.trainNumber}` : ""} → {selected.destination}
+            {LINE_META[selected.line].name}
+            {selected.trainNumber ? ` #${selected.trainNumber}` : ""} to {selected.destination}
           </span>
           <button
             type="button"
@@ -3064,392 +2954,7 @@ export default function MetroApp() {
         </div>
       )}
 
-      {/* Pinned Home Stations Floating Popover */}
-      {pinnedOpen && (
-        <div className="pinned-popover">
-          <PinnedStationsCard
-            pinnedStations={pinnedStations}
-            predictionsByStation={pinnedPredictions}
-            leaveBufferMin={leaveBufferMin}
-            onChangeBuffer={updateLeaveBuffer}
-            onSelectStation={(st) => {
-              setStationFocus(st);
-              setSelectedId(null);
-              setPinnedOpen(false);
-              setViewMode("metro");
-              flyTo(st.lon, st.lat, true);
-            }}
-            onUnpinStation={togglePinStation}
-            onQuickPin={togglePinStation}
-            onClose={() => setPinnedOpen(false)}
-          />
-        </div>
-      )}
-
-      {/* Collapsible Left HUD Drawer (Collapsed by default on Metro map-first view) */}
-      {hudOpen && (
-      <aside className={"hud-card drawer-open" + (mobileCompact ? " compact" : "") + (viewMode === "tolls" || viewMode === "compare" ? " tolls-mode" : "")}>
-        <div className="hud-drawer-head">
-          <span className="hud-drawer-title">
-            {viewMode === "compare"
-              ? "Commute"
-              : viewMode === "tolls"
-              ? "Express Lanes & Tolls"
-              : "Metrorail Explorer"}
-          </span>
-          <button
-            type="button"
-            className="hud-collapse-btn"
-            onClick={() => setHudOpen(false)}
-            aria-label="Collapse drawer"
-            title="Collapse panel to show full map"
-          >
-            ✕
-          </button>
-        </div>
-
-        {viewMode === "compare" ? (
-          <ComparePanel
-            commute={commuteData}
-            commuteLoading={commuteLoading}
-            commuteError={commuteError}
-            traffic={trafficData}
-            fromInput={fromInput}
-            toInput={toInput}
-            savedPlaces={savedPlaces}
-            onUpdateSavedPlaces={handleUpdateSavedPlaces}
-            onSelectSavedDest={handleSelectSavedDest}
-            onFromChange={setFromInput}
-            onToChange={setToInput}
-            onPickOriginPin={handlePickOriginPin}
-            onPickDestPin={handlePickDestPin}
-            onSubmitRoute={(f, t, c) => fetchCommute(f, t, c)}
-            onSwapRoute={() => {
-              const nextF = toInput;
-              const nextT = fromInput;
-              const prevO = pinnedOrigin;
-              const prevD = pinnedDest;
-              setFromInput(nextF);
-              setToInput(nextT);
-              setPinnedOrigin(prevD);
-              setPinnedDest(prevO);
-              fetchCommute(nextF, nextT, {
-                fromLat: prevD?.lat,
-                fromLon: prevD?.lon,
-                toLat: prevO?.lat,
-                toLon: prevO?.lon,
-              });
-            }}
-            onShareCommute={() =>
-              copyShareLink({ mode: "compare", from: fromInput, to: toInput })
-            }
-            onSelectIncident={(inc) => {
-              setSelectedIncident(inc);
-              setSelectedCamera(null);
-              flyTo(inc.lon, inc.lat, true);
-            }}
-          />
-        ) : viewMode === "tolls" ? (
-          <div
-            className="hud-collapsible"
-            style={{ display: mobileCompact ? undefined : "contents" }}
-          >
-            <TollsPanel
-              tolls={tollsData}
-              traffic={trafficData}
-              dirGroup={dirGroup}
-              onDirGroupChange={setDirGroup}
-              onFocusCorridor={focusCorridor}
-              onSelectIncident={(inc) => {
-                setSelectedIncident(inc);
-                setSelectedCamera(null);
-                flyTo(inc.lon, inc.lat, true);
-              }}
-            />
-          </div>
-        ) : (
-          <>
-        <div className="search-box">
-          <svg
-            className="search-icon"
-            viewBox="0 0 20 20"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-          >
-            <circle cx="9" cy="9" r="6" />
-            <path d="M13.5 13.5L18 18" strokeLinecap="round" />
-          </svg>
-          <input
-            ref={searchInputRef}
-            className="search-input"
-            placeholder="Station, neighborhood, or train #"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {!query && <span className="search-kbd">/</span>}
-
-          {results.length > 0 && (
-            <div className="search-results">
-              {results.map((item) =>
-                item.kind === "train" ? (
-                  <button
-                    key={"train-" + item.train.id}
-                    className="search-result-btn"
-                    onClick={() => {
-                      setQuery("");
-                      setOrbiting(false);
-                      setStationFocus(null);
-                      setSelectedId(item.train.id);
-                      setRideAlong(true);
-                      flyTo(item.train.lon, item.train.lat, true);
-                    }}
-                  >
-                    <span>
-                      {item.label}
-                      <span className="search-result-sub">
-                        · → {item.train.destination} ({item.train.cars}-car)
-                      </span>
-                    </span>
-                    <span className="station-marker-badges">
-                      <span
-                        className="mini-badge"
-                        style={{
-                          background: VIVID_LINE_COLOR[item.train.line],
-                          color: LINE_META[item.train.line].text,
-                        }}
-                      >
-                        {LINE_LETTER[item.train.line]}
-                      </span>
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    key={item.kind + "-" + item.label}
-                    className="search-result-btn"
-                    onClick={() => {
-                      setQuery("");
-                      setStationFocus(item.station);
-                      setSelectedId(null);
-                      flyTo(item.station.lon, item.station.lat, true);
-                    }}
-                  >
-                    <span>
-                      {item.label}
-                      {item.label !== item.station.name && (
-                        <span className="search-result-sub">
-                          · {item.station.name}
-                        </span>
-                      )}
-                    </span>
-                    <span className="station-marker-badges">
-                      {item.station.lineCodes.map((c) => (
-                        <span
-                          key={c}
-                          className="mini-badge"
-                          style={{
-                            background: VIVID_LINE_COLOR[c],
-                            color: LINE_META[c].text,
-                          }}
-                        >
-                          {LINE_LETTER[c]}
-                        </span>
-                      ))}
-                    </span>
-                  </button>
-                ),
-              )}
-            </div>
-          )}
-        </div>
-
-        <div
-          className="hud-collapsible"
-          style={{ display: mobileCompact ? undefined : "contents" }}
-        >
-          <div className="hud-status">
-            <span className="hud-status-left">
-              <span
-                className={"status-dot" + (mode === "simulated" ? " sim" : "")}
-              />
-              {visibleTrains.length} trains{" "}
-              {mode === "live" ? "running now" : "simulated"}
-            </span>
-            <span className="hud-status-age">
-              {mode === "live" ? age + "s" : "Off-hrs"}
-            </span>
-          </div>
-
-          <div className="alerts-bar">
-            {alerts.length > 0 ? (
-              <button
-                type="button"
-                className={"alerts-pill has-alerts" + (alertsOpen ? " open" : "")}
-                onClick={() => setAlertsOpen((o) => !o)}
-              >
-                <span className="alert-dot" />
-                <span>
-                  {alerts.length} Service Alert{alerts.length > 1 ? "s" : ""}
-                </span>
-                <span className="alert-caret">{alertsOpen ? "▴" : "▾"}</span>
-              </button>
-            ) : (
-              <div className="alerts-pill all-clear">
-                <span className="clear-dot" />
-                <span>All lines normal</span>
-              </div>
-            )}
-          </div>
-
-          {alertsOpen && alerts.length > 0 && (
-            <div className="alerts-drawer">
-              {alerts.slice(0, 5).map((a) => (
-                <div key={a.id} className="alert-item">
-                  <div className="alert-item-head">
-                    <span className="alert-type">{a.incidentType}</span>
-                    <span className="alert-lines">
-                      {a.lines.map((l) => (
-                        <span
-                          key={l}
-                          className="mini-badge"
-                          style={{ background: VIVID_LINE_COLOR[l], color: LINE_META[l].text }}
-                        >
-                          {LINE_LETTER[l]}
-                        </span>
-                      ))}
-                    </span>
-                  </div>
-                  <p className="alert-desc">{a.description}</p>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="hud-divider" />
-
-          <div className="hud-lines-row">
-            <span className="hud-row-label">Lines</span>
-            <div className="line-pills">
-              {LINE_ORDER.map((code) => (
-                <button
-                  key={code}
-                  className={
-                    "line-chip" +
-                    (filters[code] ? " on" : "") +
-                    (affectedLines.has(code) ? " has-alert" : "")
-                  }
-                  style={{
-                    background: VIVID_LINE_COLOR[code],
-                    color: LINE_META[code].text,
-                  }}
-                  title={
-                    LINE_META[code].name +
-                    " Line" +
-                    (affectedLines.has(code) ? " — Active service alert" : "")
-                  }
-                  onClick={() =>
-                    setFilters((prev) => ({ ...prev, [code]: !prev[code] }))
-                  }
-                >
-                  {LINE_LETTER[code]}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="hud-divider" />
-
-          <div className="hud-footer-row">
-            <button className="hud-link-btn" onClick={() => setInfoOpen(true)}>
-              About Bestlane
-            </button>
-            {anyFiltered && (
-              <button
-                className="hud-link-btn"
-                onClick={() =>
-                  setFilters({
-                    RD: true,
-                    OR: true,
-                    SV: true,
-                    BL: true,
-                    YL: true,
-                    GR: true,
-                  })
-                }
-              >
-                Show all lines
-              </button>
-            )}
-          </div>
-        </div>
-          </>
-        )}
-
-        {/* Mobile-only drawer controls (pins, theme + secondary 3D camera controls moved off top/bottom bars) */}
-        <div className="drawer-mobile-controls" aria-label="Map display controls">
-          <div className="drawer-ctrl-row">
-            <span className="drawer-ctrl-label">Stations</span>
-            <button
-              type="button"
-              className={"drawer-cam-btn" + (pinnedOpen ? " active" : "")}
-              onClick={() => {
-                setPinnedOpen((v) => !v);
-                setHudOpen(false);
-              }}
-            >
-              ★ {primaryPinnedChip ? primaryPinnedChip.station.name.split("/")[0].split("-")[0] : "Pin Home"}
-            </button>
-          </div>
-          <div className="drawer-ctrl-row">
-            <span className="drawer-ctrl-label">Theme</span>
-            <div className="theme-pill" role="group" aria-label="Map theme">
-              {(["auto", "day", "night"] as const).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  className={"theme-btn" + (themePref === t ? " active" : "")}
-                  onClick={() => setThemePref(t)}
-                  title={t === "auto" ? "Auto Day/Night (ET)" : t === "day" ? "Day 3D mode" : "Night 3D mode"}
-                >
-                  {t === "auto" ? "Auto" : t === "day" ? "☀ Day" : "☾ Night"}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="drawer-ctrl-row">
-            <span className="drawer-ctrl-label">Camera</span>
-            <div className="drawer-cam-btns">
-              <button type="button" className="drawer-cam-btn" onClick={focusCitywide}>City</button>
-              <button type="button" className="drawer-cam-btn" onClick={resetCoreView}>DC</button>
-              <button type="button" className="drawer-cam-btn" onClick={focusNova}>NoVA</button>
-              <button
-                type="button"
-                className={"drawer-cam-btn" + (cameraPreset === "low" ? " active" : "")}
-                onClick={() => setTiltPreset("low")}
-              >
-                Low
-              </button>
-              <button type="button" className="drawer-cam-btn" onClick={() => rotateBy(-45)} title="Rotate left 45°">⟲</button>
-              <button
-                type="button"
-                className={"drawer-cam-btn" + (orbiting ? " active" : "")}
-                onClick={() => {
-                  setRideAlong(false);
-                  setOrbiting((o) => !o);
-                }}
-                title="Smooth 360° orbit"
-              >
-                360°
-              </button>
-              <button type="button" className="drawer-cam-btn" onClick={() => rotateBy(45)} title="Rotate right 45°">⟳</button>
-              <button type="button" className="drawer-cam-btn" onClick={resetNorth} title="Reset north">N</button>
-            </div>
-          </div>
-        </div>
-      </aside>
-      )}
-
-      {viewMode === "metro" && visibleStationMarkers.map(({ station, x, y }) => (
+      {mapLayer === "trains" && visibleStationMarkers.map(({ station, x, y }) => (
         <div
           key={station.code}
           className="station-marker"
@@ -3475,7 +2980,7 @@ export default function MetroApp() {
         </div>
       ))}
 
-      {(viewMode === "tolls" || viewMode === "compare") && visibleTollPills.map(({ pill, x, y }) => {
+      {mapLayer === "roads" && visibleTollPills.map(({ pill, x, y }) => {
         const c = heatColor(pill.price, pill.status);
         return (
           <div
@@ -3492,7 +2997,7 @@ export default function MetroApp() {
         );
       })}
 
-      {(viewMode === "tolls" || viewMode === "compare") && visibleIncidentPins.map(({ incident, x, y }) => (
+      {mapLayer === "roads" && visibleIncidentPins.map(({ incident, x, y }) => (
         <button
           key={incident.id}
           type="button"
@@ -3508,7 +3013,7 @@ export default function MetroApp() {
         </button>
       ))}
 
-      {(viewMode === "tolls" || viewMode === "compare") && visibleCameraPins.map(({ camera, x, y }) => (
+      {mapLayer === "roads" && visibleCameraPins.map(({ camera, x, y }) => (
         <button
           key={camera.id}
           type="button"
@@ -3528,15 +3033,15 @@ export default function MetroApp() {
         </button>
       ))}
 
-      {(viewMode === "tolls" || viewMode === "compare") && selectedCamera && (
+      {mapLayer === "roads" && selectedCamera && (
         <LiveCameraPlayer
           camera={selectedCamera}
           onClose={() => setSelectedCamera(null)}
         />
       )}
 
-      {(viewMode === "tolls" || viewMode === "compare") && selectedIncident && (
-        <section className="traffic-popover incident-popover" aria-label="VDOT traffic incident">
+      {mapLayer === "roads" && selectedIncident && (
+        <section className="traffic-popover incident-popover" aria-label="Traffic incident">
           <div className="tp-head">
             <div className="tp-title-wrap">
               <span className={"tp-badge sev-" + selectedIncident.severity}>
@@ -3561,12 +3066,12 @@ export default function MetroApp() {
           <p className="tp-inc-desc">{selectedIncident.description}</p>
           <div className="tp-sub">
             {selectedIncident.location}
-            {selectedIncident.mileMarker ? ` · MM ${selectedIncident.mileMarker}` : ""} · VDOT 511
+            {selectedIncident.mileMarker ? `, mile ${selectedIncident.mileMarker}` : ""}. Reported by VDOT
           </div>
         </section>
       )}
 
-      {viewMode === "metro" && visibleTrainPills.map(({ train, x, y }) => (
+      {mapLayer === "trains" && visibleTrainPills.map(({ train, x, y }) => (
         <button
           key={train.id}
           className={"train-pill" + (train.id === selectedId ? " selected" : "")}
@@ -3749,7 +3254,7 @@ export default function MetroApp() {
                   className={"detail-action-btn" + (pinnedCodes.includes(stationFocus.code) ? " primary" : "")}
                   onClick={() => togglePinStation(stationFocus.code)}
                 >
-                  {pinnedCodes.includes(stationFocus.code) ? "★ Pinned Home" : "☆ Pin Home"}
+                  {pinnedCodes.includes(stationFocus.code) ? "★ Pinned" : "☆ Pin station"}
                 </button>
                 <button
                   className="detail-action-btn"
@@ -3777,7 +3282,7 @@ export default function MetroApp() {
                         >
                           {LINE_LETTER[c]}
                         </span>
-                        {g.maxGapMin}m gap → {g.toward}
+                        {g.maxGapMin} min gap toward {g.toward}
                       </span>
                     ))
                   )}
@@ -3787,7 +3292,7 @@ export default function MetroApp() {
               {/* Live WMATA Next Trains */}
               <div className="detail-list">
                 <div className="detail-list-label">
-                  {stationPredictions.length > 0 ? "Live next trains (WMATA)" : "Approaching trains"}
+                  {stationPredictions.length > 0 ? "Next trains" : "Approaching trains"}
                 </div>
                 {stationPredictions.length > 0 ? (
                   stationPredictions.slice(0, 6).map((p, idx) => (
@@ -3808,7 +3313,7 @@ export default function MetroApp() {
                         <span>{p.destination}</span>
                       </span>
                       <span className="detail-row-meta">
-                        {p.minutes === 0 ? "ARR" : p.minutes !== null ? `${p.minutes} min` : "—"} · {p.cars}c
+                        {p.minutes === 0 ? "Arriving" : p.minutes !== null ? `${p.minutes} min` : "No time"}, {p.cars} cars
                       </span>
                     </div>
                   ))
@@ -3884,110 +3389,45 @@ export default function MetroApp() {
         </section>
       )}
 
-      <nav className="bottom-dock" aria-label="Map controls">
-        <button className="dock-primary-btn" onClick={locateMe}>
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 20 20"
-            fill="currentColor"
-          >
-            <path d="M17.8 2.2a1 1 0 0 0-1.08-.21l-14 5.5a1 1 0 0 0 .06 1.88l5.6 1.9 1.9 5.6a1 1 0 0 0 .93.68h.03a1 1 0 0 0 .92-.62l5.85-13.65a1 1 0 0 0-.21-1.08z" />
-          </svg>
-          Near me
-        </button>
-
-        <div className="dock-clock">
-          <span>{clock || "—"}</span>
-          <span className="dock-clock-date">· {dateStr}</span>
-          <span
-            className={"status-dot" + (mode === "simulated" ? " sim" : "")}
-          />
-        </div>
-
-        <span className="dock-sep" />
-
-        {(viewMode === "tolls" || viewMode === "compare") && (
-          <>
-            <button
-              type="button"
-              className={"dock-btn" + (showCameras ? " active" : "")}
-              onClick={() => setShowCameras((v) => !v)}
-              title="Toggle VDOT live highway cameras"
-            >
-              Cams
-            </button>
-            <button
-              type="button"
-              className={"dock-btn" + (showIncidents ? " active" : "")}
-              onClick={() => setShowIncidents((v) => !v)}
-              title="Toggle VDOT live incidents"
-            >
-              Incidents
-            </button>
-            <span className="dock-sep" />
-          </>
-        )}
-        <button
-          className={"dock-btn" + (viewMode !== "metro" ? " dock-hide-sm" : "")}
-          onClick={focusCitywide}
-          title="Citywide overview"
-        >
-          City
-        </button>
-        <button
-          className={"dock-btn" + (viewMode !== "metro" ? " dock-hide-sm" : "")}
-          onClick={resetCoreView}
-          title="DC Core focus"
-        >
-          DC
-        </button>
-        <button className="dock-btn dock-hide-sm" onClick={focusNova} title="Northern Virginia focus">
-          NoVA
-        </button>
-        <span className="dock-sep dock-hide-sm" />
-        <button
-          className={"dock-btn" + (cameraPreset === "top" ? " active" : "")}
-          onClick={() => setTiltPreset("top")}
-          title="Top-down view"
-        >
-          Top
-        </button>
-        <button
-          className={"dock-btn" + (cameraPreset === "3d" ? " active" : "")}
-          onClick={() => setTiltPreset("3d")}
-          title="3D isometric view"
-        >
-          3D
-        </button>
-        <button
-          className={"dock-btn dock-hide-sm" + (cameraPreset === "low" ? " active" : "")}
-          onClick={() => setTiltPreset("low")}
-          title="Low side-profile angle"
-        >
-          Low
-        </button>
-        <span className="dock-sep dock-hide-sm" />
-        <button className="dock-btn dock-hide-sm" onClick={() => rotateBy(-45)} title="Rotate left 45°">
-          ⟲
-        </button>
-        <button
-          className={"dock-btn dock-hide-sm" + (orbiting ? " active" : "")}
-          onClick={() => {
-            setRideAlong(false);
-            setOrbiting((o) => !o);
-          }}
-          title="Smooth 360° orbit"
-        >
-          360°
-        </button>
-        <button className="dock-btn dock-hide-sm" onClick={() => rotateBy(45)} title="Rotate right 45°">
-          ⟳
-        </button>
-        <button className="dock-btn dock-hide-sm" onClick={resetNorth} title="Reset north">
-          N
-        </button>
-      </nav>
+      <MapControls
+        layer={mapLayer}
+        onLayer={(l) => {
+          if (l === "roads") {
+            showRoads();
+            if (commuteData) frameRoute(commuteData);
+            else focusRegionRoads();
+          } else {
+            setMapLayer("trains");
+            resetCoreView();
+          }
+        }}
+        onLocate={locateMe}
+        showCameras={showCameras}
+        onShowCameras={setShowCameras}
+        showIncidents={showIncidents}
+        onShowIncidents={setShowIncidents}
+        lines={filters}
+        onLines={setFilters}
+        affectedLines={affectedLines}
+        tilt={cameraPreset}
+        onTilt={setTiltPreset}
+        orbiting={orbiting}
+        onOrbit={() => {
+          setRideAlong(false);
+          setOrbiting((o) => !o);
+        }}
+        onRotate={rotateBy}
+        onNorth={resetNorth}
+        onCity={focusCitywide}
+        onCore={resetCoreView}
+        onNova={focusNova}
+        theme={themePref}
+        onTheme={setThemePref}
+        onAbout={() => setInfoOpen(true)}
+        onOpenOptions={() => {
+          if (window.innerWidth <= 680) setSheet("mini");
+        }}
+      />
 
       {toast && <div className="share-toast" role="status">{toast}</div>}
 

@@ -62,7 +62,7 @@ export default function LiveCameraPlayer({ camera, onClose }: LiveCameraPlayerPr
         hlsInstance = null;
       }
       setStreamState("snapshot");
-      setSourceNote("Live 4s refresh");
+      setSourceNote("Refreshes every 4 sec");
     };
 
     fallbackTimer = window.setTimeout(() => {
@@ -71,9 +71,9 @@ export default function LiveCameraPlayer({ camera, onClose }: LiveCameraPlayerPr
       }
     }, 9000);
 
-    const onPlaying = () => markPlaying("VDOT HLS Live");
+    const onPlaying = () => markPlaying("Live from VDOT");
     const onLoadedData = () => {
-      if (video.readyState >= 2) markPlaying("VDOT HLS Live");
+      if (video.readyState >= 2) markPlaying("Live from VDOT");
     };
     video.addEventListener("playing", onPlaying);
     video.addEventListener("loadeddata", onLoadedData);
@@ -129,7 +129,7 @@ export default function LiveCameraPlayer({ camera, onClose }: LiveCameraPlayerPr
 
             hls.on(Hls.Events.FRAG_BUFFERED, () => {
               if (!cancelled && video.readyState >= 2) {
-                markPlaying(idx === candidates.length - 1 ? "VDOT HLS (Proxied)" : "VDOT HLS Live");
+                markPlaying("Live from VDOT");
               }
             });
 
@@ -199,10 +199,10 @@ export default function LiveCameraPlayer({ camera, onClose }: LiveCameraPlayerPr
           >
             <span className="cam-mode-dot" />
             {streamState === "video"
-              ? "LIVE VIDEO"
+              ? "Live video"
               : streamState === "connecting"
-              ? "CONNECTING"
-              : "LIVE SNAPSHOT"}
+              ? "Connecting"
+              : "Live photo"}
           </span>
         </div>
         <div className="tp-actions">
@@ -257,7 +257,7 @@ export default function LiveCameraPlayer({ camera, onClose }: LiveCameraPlayerPr
         <div className="tp-loc">{camera.description}</div>
         <div className="tp-sub">
           {camera.route}
-          {camera.mileMarker ? ` · MM ${camera.mileMarker}` : ""} · {camera.jurisdiction} · {sourceNote}
+          {camera.mileMarker ? `, mile ${camera.mileMarker}` : ""}, {camera.jurisdiction}. {sourceNote}
         </div>
       </div>
     </section>
