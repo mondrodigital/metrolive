@@ -195,9 +195,9 @@ export default function TollHistoryChart({ dirGroup, onFocusCorridor }: TollHist
         <div>
           <span className="spark-title">Peak &amp; Time-of-Day History</span>
           <div className="hist-sub-meta">
-            {analytics?.cronActive ? "5m cron · Supabase SQL" : "Live tracking"} ·{" "}
-            <strong>{data?.loggedCount ?? 0}</strong> logged live
-            {analytics?.daysLogged ? ` · ${analytics.daysLogged}d dataset` : ""}
+            {analytics?.cronActive ? "Updated every 5 min" : "Live tracking"} ·{" "}
+            <strong>{data?.loggedCount ?? 0}</strong> live readings
+            {analytics?.daysLogged ? ` · ${analytics.daysLogged}-day history` : ""}
           </div>
         </div>
         <span className="hist-dir-pill">{data?.dirLabel || (dirGroup === "eb-nb" ? "EB / NB" : "WB / SB")}</span>

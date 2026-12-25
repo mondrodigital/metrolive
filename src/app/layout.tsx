@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "metro live — Washington DC 3D Metrorail",
+  title: "Bestlane — Live 3D Transit, Traffic & Express Lanes",
   description:
-    "Live 3D architectural map of Washington DC, Northern Virginia, and Maryland Metrorail trains.",
+    "Live 3D transit, traffic, and Express Lanes toll map for Washington DC, Northern Virginia, and Maryland.",
 };
 
 export const viewport: Viewport = {
@@ -23,12 +23,21 @@ export default function RootLayout({
   return (
     <html lang="en">
       <head>
-        <meta property="og:title" content="metro live" />
+        <meta property="og:title" content="Bestlane" />
+        <meta
+          property="og:description"
+          content="Live 3D transit, traffic, and Express Lanes toll map for Washington DC, Northern Virginia, and Maryland."
+        />
         <meta property="og:image" content="/og.jpg" />
         <meta property="og:image:type" content="image/jpeg" />
         <meta property="og:image:width" content="1200" />
         <meta property="og:image:height" content="630" />
         <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:title" content="Bestlane" />
+        <meta
+          name="twitter:description"
+          content="Live 3D transit, traffic, and Express Lanes toll map for Washington DC, Northern Virginia, and Maryland."
+        />
       </head>
       <body>{children}</body>
     </html>

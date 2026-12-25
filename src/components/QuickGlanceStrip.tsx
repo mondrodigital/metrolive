@@ -218,8 +218,8 @@ export default function QuickGlanceStrip({
               type="button"
               className="qg-expand-btn"
               onClick={onOpenCompare}
-              title="Open full Compare panel"
-              aria-label="Open full Compare panel"
+              title="Open full Commute panel"
+              aria-label="Open full Commute panel"
             >
               ↗
             </button>

@@ -421,8 +421,9 @@ export default function ComparePanel({
           <div className="cv-detail-row cv-detail-foot">
             <span>
               {commute.metro.isPeak ? "Peak" : "Off-peak"} fare {money(commute.metro.fare)}
+              {commute.metro.parkingFee > 0 ? ` + ${money(commute.metro.parkingFee)} parking` : ""}
             </span>
-            <strong>Parking {money(commute.metro.parkingFee)}</strong>
+            <strong>Total {money(commute.metro.totalCost)}</strong>
           </div>
         </>
       ) : null,

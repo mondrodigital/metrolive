@@ -4637,3 +4637,175 @@ button.detail-row:hover {
     overflow-y: auto;
   }
 }
+
+
+/* ============================================================================
+   Bestlane v8 — Zero-Clipping Desktop & Mobile Top Bar / Bottom Dock + Drawer Controls
+   ============================================================================ */
+.float-show-sm {
+  display: none;
+}
+
+.top-float-bar > * {
+  flex-shrink: 0;
+}
+
+.float-theme {
+  flex-shrink: 0;
+  padding: 2px 3px;
+  gap: 2px;
+}
+
+.float-theme .theme-btn {
+  flex-shrink: 0;
+  min-width: 24px;
+  text-align: center;
+  padding: 4px 7px;
+}
+
+@media (min-width: 681px) {
+  .top-float-bar {
+    overflow-x: visible;
+    padding: 6px 10px;
+  }
+}
+
+.drawer-mobile-controls {
+  display: none;
+}
+
+@media (max-width: 680px) {
+  .float-show-sm {
+    display: inline;
+  }
+
+  .float-theme {
+    display: none !important;
+  }
+
+  .dock-hide-sm {
+    display: none !important;
+  }
+
+  .top-float-bar {
+    left: 8px !important;
+    right: 8px !important;
+    max-width: calc(100vw - 16px) !important;
+    justify-content: space-between;
+    gap: 4px !important;
+    padding: 4px 6px !important;
+    overflow-x: hidden !important;
+  }
+
+  .float-brand-btn {
+    padding: 5px 7px !important;
+    gap: 5px !important;
+  }
+
+  .float-brand-btn .hud-brand {
+    font-size: 13.5px !important;
+    letter-spacing: -0.02em;
+  }
+
+  .float-mode-pills {
+    padding: 2px !important;
+    gap: 1px !important;
+  }
+
+  .top-float-bar .float-mode-btn {
+    padding: 5px 7px !important;
+    font-size: 11px !important;
+    min-height: 32px !important;
+  }
+
+  .top-float-bar .float-icon-pill,
+  .top-float-bar .float-pin-pill,
+  .top-float-bar .float-alert-pill {
+    padding: 5px 7px !important;
+    min-width: 30px;
+    min-height: 32px !important;
+    justify-content: center;
+    gap: 4px;
+    font-size: 11.5px !important;
+  }
+
+  .top-float-bar button {
+    min-height: 32px !important;
+  }
+
+  .bottom-dock {
+    max-width: calc(100vw - 16px) !important;
+    width: auto;
+    justify-content: center !important;
+    overflow-x: hidden !important;
+    gap: 3px !important;
+    padding: 4px 6px !important;
+  }
+
+  .dock-primary-btn {
+    padding: 6px 8px !important;
+    font-size: 11px !important;
+    gap: 4px !important;
+  }
+
+  .dock-clock {
+    padding: 0 5px !important;
+    font-size: 11px !important;
+    gap: 5px !important;
+  }
+
+  .dock-btn {
+    padding: 6px 7px !important;
+    font-size: 11px !important;
+  }
+
+  .drawer-mobile-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+  }
+
+  .drawer-ctrl-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .drawer-ctrl-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: rgba(148, 163, 184, 0.85);
+  }
+
+  .drawer-cam-btns {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .drawer-cam-btn {
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    background: rgba(255, 255, 255, 0.06);
+    color: #e2e8f0;
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    min-height: 30px;
+  }
+
+  .drawer-cam-btn.active {
+    background: rgba(56, 189, 248, 0.22);
+    border-color: rgba(56, 189, 248, 0.5);
+    color: #ffffff;
+  }
+}

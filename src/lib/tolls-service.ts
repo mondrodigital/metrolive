@@ -881,14 +881,23 @@ async function fetchI66Inside(): Promise<{
   const ebPrices = ebSegs.map((s) => s.price).filter((p): p is number => p !== null);
   const wbPrices = wbSegs.map((s) => s.price).filter((p): p is number => p !== null);
 
+  const ebHeadline = !isEbPeak ? 0 : rates["EB-1-16"] ?? (ebPrices.length ? Math.max(...ebPrices) : null);
+  const wbHeadline = !isWbPeak ? 0 : rates["WB-16-4"] ?? (wbPrices.length ? Math.max(...wbPrices) : null);
+  const ebHolidayFree = isEbPeak && fetchOk && ebPrices.length > 0 && ebPrices.every((p) => p === 0);
+  const wbHolidayFree = isWbPeak && fetchOk && wbPrices.length > 0 && wbPrices.every((p) => p === 0);
+  const ebActive = isEbPeak && !ebHolidayFree;
+  const wbActive = isWbPeak && !wbHolidayFree;
+
   const ebDir: CorridorDirectionData = {
     code: "EB",
     label: "Eastbound (I-495 → DC)",
-    status: !isEbPeak ? "free-off-peak" : fetchOk && ebPrices.length ? "tolling" : "unavailable",
-    statusNote: isEbPeak
+    status: !ebActive ? "free-off-peak" : fetchOk && ebPrices.length ? "tolling" : "unavailable",
+    statusNote: ebHolidayFree
+      ? "Free right now (holiday / no active toll)"
+      : isEbPeak
       ? "Peak EB tolling (Mon–Fri 5:30–9:30 AM ET)"
       : "Free off-peak (tolls Mon–Fri 5:30–9:30 AM ET)",
-    headlinePrice: !isEbPeak ? 0 : rates["EB-1-16"] ?? (ebPrices.length ? Math.max(...ebPrices) : null),
+    headlinePrice: ebHeadline,
     headlineRoute: "I-495 → DC",
     minPrice: ebPrices.length ? Math.min(...ebPrices) : null,
     maxPrice: ebPrices.length ? Math.max(...ebPrices) : null,
@@ -898,11 +907,13 @@ async function fetchI66Inside(): Promise<{
   const wbDir: CorridorDirectionData = {
     code: "WB",
     label: "Westbound (DC → I-495)",
-    status: !isWbPeak ? "free-off-peak" : fetchOk && wbPrices.length ? "tolling" : "unavailable",
-    statusNote: isWbPeak
+    status: !wbActive ? "free-off-peak" : fetchOk && wbPrices.length ? "tolling" : "unavailable",
+    statusNote: wbHolidayFree
+      ? "Free right now (holiday / no active toll)"
+      : isWbPeak
       ? "Peak WB tolling (Mon–Fri 3:00–7:00 PM ET)"
       : "Free off-peak (tolls Mon–Fri 3:00–7:00 PM ET)",
-    headlinePrice: !isWbPeak ? 0 : rates["WB-16-4"] ?? (wbPrices.length ? Math.max(...wbPrices) : null),
+    headlinePrice: wbHeadline,
     headlineRoute: "DC → I-495",
     minPrice: wbPrices.length ? Math.min(...wbPrices) : null,
     maxPrice: wbPrices.length ? Math.max(...wbPrices) : null,
@@ -910,10 +921,12 @@ async function fetchI66Inside(): Promise<{
   };
 
   const overallStatus: CorridorStatus =
-    isEbPeak || isWbPeak ? (fetchOk ? "tolling" : "unavailable") : "free-off-peak";
-  const overallNote = isEbPeak
+    ebActive || wbActive ? (fetchOk ? "tolling" : "unavailable") : "free-off-peak";
+  const overallNote = ebHolidayFree || wbHolidayFree
+    ? "Free right now (holiday / off-peak)"
+    : ebActive
     ? "Peak EB tolling active (5:30–9:30 AM ET)"
-    : isWbPeak
+    : wbActive
     ? "Peak WB tolling active (3:00–7:00 PM ET)"
     : "Free (off-peak — tolls Mon–Fri 5:30–9:30 AM EB, 3–7 PM WB)";
 

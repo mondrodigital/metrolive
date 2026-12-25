@@ -1,6 +1,6 @@
-# Metro Live
+# Bestlane
 
-Live 3D map of Washington DC and Northern Virginia Metrorail.
+Live 3D transit, traffic, and Express Lanes toll map starting in Washington DC / Northern Virginia / Maryland (target domain: [bestlane.live](https://bestlane.live)).
 
 ## Run
 
@@ -19,7 +19,8 @@ Get a key at https://developer.wmata.com/.
 
 ## Data
 
-- Track shapes and stations from WMATA rail GTFS and public station coordinates
+- Track shapes, live trains, and station predictions from WMATA rail GTFS & API
+- Express Lanes toll pricing, traffic incidents, and live highway cameras from VDOT
 - Basemap from OpenFreeMap and OpenStreetMap
 
-Not affiliated with WMATA.
+Not affiliated with WMATA or VDOT.

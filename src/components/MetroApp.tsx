@@ -2872,7 +2872,7 @@ export default function MetroApp() {
       <div id="map" ref={mapNode} />
 
       {/* Minimal Map-First Floating Top Bar */}
-      <header className="top-float-bar" aria-label="Metro Live quick bar">
+      <header className="top-float-bar" aria-label="Bestlane quick bar">
         <button
           type="button"
           className={"float-brand-btn" + (hudOpen ? " active" : "")}
@@ -2884,8 +2884,8 @@ export default function MetroApp() {
         >
           <span className="float-hamburger">{hudOpen ? "✕" : "☰"}</span>
           <span className="hud-brand">
-            metro live
-            <span className="hud-brand-tag">DC</span>
+            Bestlane
+            <span className="hud-brand-tag float-hide-sm">DC</span>
           </span>
         </button>
 
@@ -2921,7 +2921,7 @@ export default function MetroApp() {
               });
             }}
           >
-            Compare
+            Commute
           </button>
           <button
             type="button"
@@ -2965,10 +2965,11 @@ export default function MetroApp() {
           className={"float-pin-pill" + (pinnedOpen ? " active" : "")}
           onClick={() => setPinnedOpen((v) => !v)}
           title="Pinned home stations & Leave Now mode"
+          aria-label="Pinned home stations"
         >
           <span>★</span>
           {primaryPinnedChip ? (
-            <span>
+            <span className="float-hide-sm">
               {primaryPinnedChip.station.name.split("/")[0].split("-")[0]}
               {primaryPinnedChip.leaveIn !== null
                 ? ` · ${primaryPinnedChip.leaveIn <= 0 ? "Leave now" : `Leave ${primaryPinnedChip.leaveIn}m`}`
@@ -2990,9 +2991,13 @@ export default function MetroApp() {
             setAlertsOpen((o) => !o);
           }}
           title="WMATA Service Alerts"
+          aria-label={alerts.length > 0 ? `${alerts.length} Service Alerts` : "Service Normal"}
         >
           <span className={alerts.length > 0 ? "alert-dot" : "clear-dot"} />
-          <span>{alerts.length > 0 ? `${alerts.length} Alert${alerts.length > 1 ? "s" : ""}` : "Normal"}</span>
+          <span className="float-hide-sm">
+            {alerts.length > 0 ? `${alerts.length} Alert${alerts.length > 1 ? "s" : ""}` : "Normal"}
+          </span>
+          {alerts.length > 0 && <span className="float-show-sm">{alerts.length}</span>}
         </button>
 
         <div className="theme-pill float-theme" role="group" aria-label="Map theme">
@@ -3087,9 +3092,9 @@ export default function MetroApp() {
         <div className="hud-drawer-head">
           <span className="hud-drawer-title">
             {viewMode === "compare"
-              ? "Drive vs. Metro"
+              ? "Commute"
               : viewMode === "tolls"
-              ? "Express Lanes & Traffic"
+              ? "Express Lanes & Tolls"
               : "Metrorail Explorer"}
           </span>
           <button
@@ -3152,25 +3157,8 @@ export default function MetroApp() {
             <TollsPanel
               tolls={tollsData}
               traffic={trafficData}
-              commute={commuteData}
-              commuteLoading={commuteLoading}
-              commuteError={commuteError}
-              fromInput={fromInput}
-              toInput={toInput}
-              onFromChange={setFromInput}
-              onToChange={setToInput}
-              onSubmitRoute={(f, t) => fetchCommute(f, t)}
-              onSwapRoute={() => {
-                const nextF = toInput;
-                const nextT = fromInput;
-                setFromInput(nextF);
-                setToInput(nextT);
-                fetchCommute(nextF, nextT);
-              }}
               dirGroup={dirGroup}
               onDirGroupChange={setDirGroup}
-              history={activeSparkHistory}
-              sparklineLabel={activeSparkLabel}
               onFocusCorridor={focusCorridor}
               onSelectIncident={(inc) => {
                 setSelectedIncident(inc);
@@ -3373,7 +3361,7 @@ export default function MetroApp() {
 
           <div className="hud-footer-row">
             <button className="hud-link-btn" onClick={() => setInfoOpen(true)}>
-              About metro live
+              About Bestlane
             </button>
             {anyFiltered && (
               <button
@@ -3396,6 +3384,55 @@ export default function MetroApp() {
         </div>
           </>
         )}
+
+        {/* Mobile-only drawer controls (theme + secondary 3D camera controls moved off top/bottom bars) */}
+        <div className="drawer-mobile-controls" aria-label="Map display controls">
+          <div className="drawer-ctrl-row">
+            <span className="drawer-ctrl-label">Theme</span>
+            <div className="theme-pill" role="group" aria-label="Map theme">
+              {(["auto", "day", "night"] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  className={"theme-btn" + (themePref === t ? " active" : "")}
+                  onClick={() => setThemePref(t)}
+                  title={t === "auto" ? "Auto Day/Night (ET)" : t === "day" ? "Day 3D mode" : "Night 3D mode"}
+                >
+                  {t === "auto" ? "Auto" : t === "day" ? "☀ Day" : "☾ Night"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="drawer-ctrl-row">
+            <span className="drawer-ctrl-label">Camera</span>
+            <div className="drawer-cam-btns">
+              <button type="button" className="drawer-cam-btn" onClick={focusCitywide}>City</button>
+              <button type="button" className="drawer-cam-btn" onClick={resetCoreView}>DC</button>
+              <button type="button" className="drawer-cam-btn" onClick={focusNova}>NoVA</button>
+              <button
+                type="button"
+                className={"drawer-cam-btn" + (cameraPreset === "low" ? " active" : "")}
+                onClick={() => setTiltPreset("low")}
+              >
+                Low
+              </button>
+              <button type="button" className="drawer-cam-btn" onClick={() => rotateBy(-45)} title="Rotate left 45°">⟲</button>
+              <button
+                type="button"
+                className={"drawer-cam-btn" + (orbiting ? " active" : "")}
+                onClick={() => {
+                  setRideAlong(false);
+                  setOrbiting((o) => !o);
+                }}
+                title="Smooth 360° orbit"
+              >
+                360°
+              </button>
+              <button type="button" className="drawer-cam-btn" onClick={() => rotateBy(45)} title="Rotate right 45°">⟳</button>
+              <button type="button" className="drawer-cam-btn" onClick={resetNorth} title="Reset north">N</button>
+            </div>
+          </div>
+        </div>
       </aside>
       )}
 
@@ -3878,16 +3915,24 @@ export default function MetroApp() {
             <span className="dock-sep" />
           </>
         )}
-        <button className="dock-btn" onClick={focusCitywide} title="Citywide overview">
+        <button
+          className={"dock-btn" + (viewMode !== "metro" ? " dock-hide-sm" : "")}
+          onClick={focusCitywide}
+          title="Citywide overview"
+        >
           City
         </button>
-        <button className="dock-btn" onClick={resetCoreView} title="DC Core focus">
+        <button
+          className={"dock-btn" + (viewMode !== "metro" ? " dock-hide-sm" : "")}
+          onClick={resetCoreView}
+          title="DC Core focus"
+        >
           DC
         </button>
-        <button className="dock-btn" onClick={focusNova} title="Northern Virginia focus">
+        <button className="dock-btn dock-hide-sm" onClick={focusNova} title="Northern Virginia focus">
           NoVA
         </button>
-        <span className="dock-sep" />
+        <span className="dock-sep dock-hide-sm" />
         <button
           className={"dock-btn" + (cameraPreset === "top" ? " active" : "")}
           onClick={() => setTiltPreset("top")}
@@ -3903,18 +3948,18 @@ export default function MetroApp() {
           3D
         </button>
         <button
-          className={"dock-btn" + (cameraPreset === "low" ? " active" : "")}
+          className={"dock-btn dock-hide-sm" + (cameraPreset === "low" ? " active" : "")}
           onClick={() => setTiltPreset("low")}
           title="Low side-profile angle"
         >
           Low
         </button>
-        <span className="dock-sep" />
-        <button className="dock-btn" onClick={() => rotateBy(-45)} title="Rotate left 45°">
+        <span className="dock-sep dock-hide-sm" />
+        <button className="dock-btn dock-hide-sm" onClick={() => rotateBy(-45)} title="Rotate left 45°">
           ⟲
         </button>
         <button
-          className={"dock-btn" + (orbiting ? " active" : "")}
+          className={"dock-btn dock-hide-sm" + (orbiting ? " active" : "")}
           onClick={() => {
             setRideAlong(false);
             setOrbiting((o) => !o);
@@ -3923,10 +3968,10 @@ export default function MetroApp() {
         >
           360°
         </button>
-        <button className="dock-btn" onClick={() => rotateBy(45)} title="Rotate right 45°">
+        <button className="dock-btn dock-hide-sm" onClick={() => rotateBy(45)} title="Rotate right 45°">
           ⟳
         </button>
-        <button className="dock-btn" onClick={resetNorth} title="Reset north">
+        <button className="dock-btn dock-hide-sm" onClick={resetNorth} title="Reset north">
           N
         </button>
       </nav>
@@ -3936,19 +3981,19 @@ export default function MetroApp() {
       {infoOpen && (
         <div className="modal-backdrop" onClick={() => setInfoOpen(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>metro live</h2>
+            <h2>Bestlane</h2>
             <p>
-              A live 3D architectural map of WMATA Metrorail across Washington
-              DC, Northern Virginia, and Maryland.
+              A live 3D transit, traffic, and Express Lanes toll map starting in
+              Washington DC, Northern Virginia, and Maryland (bestlane.live).
             </p>
             <p>
               {mode === "live"
-                ? "Train positions are streaming live from the WMATA API and articulated along real rail geometry."
+                ? "Train positions are streaming live from WMATA and articulated along real rail geometry, alongside live VDOT Express Lanes tolls, traffic incidents, and highway cameras."
                 : "Simulated mode is active while WMATA rail service is closed or unavailable. Trains follow real track geometry and station stops."}
             </p>
             <p>
-              Data: WMATA, OpenStreetMap, OpenFreeMap. Not affiliated with
-              WMATA.
+              Data: WMATA, VDOT, OpenStreetMap, OpenFreeMap. Not affiliated with
+              WMATA or VDOT.
             </p>
             <button className="close-btn" onClick={() => setInfoOpen(false)}>
               Close
