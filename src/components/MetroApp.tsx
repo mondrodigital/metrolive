@@ -1156,6 +1156,8 @@ export default function MetroApp() {
       );
 
       map.on("load", () => {
+        // The window can change size while the map loads, and the map misses that first change
+        map.resize();
         if (cancelled) return;
         styleBase(map);
         addTracks(map, net);
