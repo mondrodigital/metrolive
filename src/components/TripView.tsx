@@ -25,7 +25,9 @@ interface TripViewProps {
   initialForm: PlaceForm | null;
   onSubmitTrip: (from: TripPoint, to: TripPoint) => void;
   onSavePlaces: (next: SavedPlacesStore) => void;
-  /** Saved a new Home or place: show its commute. */
+  /** A place to prefill when saving the current destination. */
+  prefill?: TripPoint;
+  /** Saved a new Home or place: show its route. */
   onSavedPlace: (next: SavedPlacesStore) => void;
 }
 
@@ -46,6 +48,7 @@ export default function TripView({
   to,
   savedPlaces,
   initialForm,
+  prefill,
   onSubmitTrip,
   onSavePlaces,
   onSavedPlace,
@@ -71,7 +74,11 @@ export default function TripView({
             ariaLabel="From"
             allowGps
             onChange={(label) => setDraftFrom({ label })}
-            onSelect={setDraftFrom}
+            autoFocus={!from.label}
+            onSelect={(from) => {
+              setDraftFrom(from);
+              if (draftTo.label.trim()) onSubmitTrip(from, draftTo);
+            }}
           />
           <AddressPicker
             dotClass="to"
@@ -79,10 +86,14 @@ export default function TripView({
             placeholder="Destination address or place"
             ariaLabel="To"
             onChange={(label) => setDraftTo({ label })}
-            onSelect={setDraftTo}
+            autoFocus={!!from.label && !to.label}
+            onSelect={(to) => {
+              setDraftTo(to);
+              if (draftFrom.label.trim()) onSubmitTrip(draftFrom, to);
+            }}
           />
           <button type="submit" className="bl-btn-primary">
-            Compare trip
+            Compare routes
           </button>
         </form>
       )}
@@ -92,6 +103,7 @@ export default function TripView({
           key={typeof form === "string" ? form : form.editId}
           form={form}
           savedPlaces={savedPlaces}
+          prefill={prefill}
           onCancel={() => setForm(null)}
           onSaved={onSavedPlace}
         />
@@ -108,10 +120,18 @@ export default function TripView({
             </button>
             {savedPlaces.destinations.map((d) => (
               <div key={d.id} className="bl-list-item">
-                <span>
+                <button
+                  type="button"
+                  className="bl-list-main"
+                  onClick={() => {
+                    const to = { label: d.label, lat: d.lat, lon: d.lon };
+                    setDraftTo(to);
+                    if (draftFrom.label.trim()) onSubmitTrip(draftFrom, to);
+                  }}
+                >
                   {d.icon} {d.name}
                   <small>{d.label}</small>
-                </span>
+                </button>
                 <span className="bl-actions">
                   <button
                     type="button"
@@ -155,11 +175,13 @@ export default function TripView({
 function PlaceEditor({
   form,
   savedPlaces,
+  prefill,
   onCancel,
   onSaved,
 }: {
   form: PlaceForm;
   savedPlaces: SavedPlacesStore;
+  prefill?: TripPoint;
   onCancel: () => void;
   onSaved: (next: SavedPlacesStore) => void;
 }) {
@@ -172,9 +194,11 @@ function PlaceEditor({
     ? savedPlaces.home ?? { label: "" }
     : editing
     ? { label: editing.label, lat: editing.lat, lon: editing.lon }
-    : { label: "" };
-  const [name, setName] = useState(editing?.name ?? (hasWork ? "" : "Work"));
-  const [icon, setIcon] = useState<PlaceIcon>(editing?.icon ?? (hasWork ? "📍" : "💼"));
+    : prefill ?? { label: "" };
+  const [name, setName] = useState(
+    editing?.name ?? (prefill ? prefill.label.split(",")[0].slice(0, 24) : hasWork ? "" : "Work")
+  );
+  const [icon, setIcon] = useState<PlaceIcon>(editing?.icon ?? (hasWork || prefill ? "📍" : "💼"));
   const [addr, setAddr] = useState<TripPoint>(start);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);

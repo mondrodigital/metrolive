@@ -10,7 +10,6 @@ export type Tilt = "top" | "3d" | "low";
 
 interface MapControlsProps {
   layer: MapLayer;
-  onLayer: (l: MapLayer) => void;
   onLocate: () => void;
   showCameras: boolean;
   onShowCameras: (v: boolean) => void;
@@ -136,14 +135,6 @@ export default function MapControls(p: MapControlsProps) {
           </button>
         </div>
       )}
-      <div className="bl-seg bl-layer" role="group" aria-label="Map shows">
-        <button type="button" aria-pressed={p.layer === "trains"} onClick={() => p.onLayer("trains")}>
-          Trains
-        </button>
-        <button type="button" aria-pressed={p.layer === "roads"} onClick={() => p.onLayer("roads")}>
-          Roads
-        </button>
-      </div>
       <button type="button" className="bl-round" aria-label="Find the nearest station" onClick={p.onLocate}>
         <svg width="16" height="16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
           <path d="M17.8 2.2a1 1 0 0 0-1.08-.21l-14 5.5a1 1 0 0 0 .06 1.88l5.6 1.9 1.9 5.6a1 1 0 0 0 .93.68h.03a1 1 0 0 0 .92-.62l5.85-13.65a1 1 0 0 0-.21-1.08z" />

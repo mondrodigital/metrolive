@@ -15,6 +15,7 @@ interface AddressPickerProps {
   placeholder: string;
   ariaLabel: string;
   allowGps?: boolean;
+  autoFocus?: boolean;
   onChange: (text: string) => void;
   onSelect: (addr: SelectedAddress) => void;
   rightSlot?: React.ReactNode;
@@ -26,6 +27,7 @@ export default function AddressPicker({
   placeholder,
   ariaLabel,
   allowGps = false,
+  autoFocus = false,
   onChange,
   onSelect,
   rightSlot,
@@ -128,6 +130,7 @@ export default function AddressPicker({
         <span className={"tolls-dot " + dotClass} />
         <input
           className="tolls-input"
+          autoFocus={autoFocus}
           value={value}
           onFocus={() => setOpen(true)}
           onChange={(e) => {
@@ -159,7 +162,7 @@ export default function AddressPicker({
         <div className="addr-dropdown" role="listbox" aria-label={ariaLabel + " suggestions"}>
           {loading && results.length === 0 ? (
             <div className="addr-dd-empty">
-              <span className="addr-spinner inline" /> Searching DMV addresses &amp; places…
+              <span className="addr-spinner inline" /> Searching addresses and places…
             </div>
           ) : (
             results.map((item, idx) => (

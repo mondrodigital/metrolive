@@ -80,6 +80,8 @@ export default function TollStrip({
         </div>
       </div>
       {tolls ? (
+        <>
+        <p className="bl-toll-note">For driving the full length of each road</p>
         <div className="bl-toll-grid">
           {buildCells(tolls, dirGroup).map((c) => {
             const known = c.price !== null && c.status !== "closed" && c.status !== "unavailable";
@@ -100,6 +102,7 @@ export default function TollStrip({
             );
           })}
         </div>
+        </>
       ) : (
         <p className="bl-note">{unavailable ? "Live prices aren't available right now." : "Checking prices…"}</p>
       )}

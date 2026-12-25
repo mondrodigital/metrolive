@@ -24,14 +24,28 @@ import {
 } from "@/lib/train-model";
 import { formatPrice, heatColor } from "@/lib/toll-format";
 import type { TollsPayload } from "@/lib/tolls-service";
-import { PRESET_PLACES, QUICK_DEST_IDS, type CorridorId } from "@/lib/toll-corridors";
+import { PRESET_PLACES, type CorridorId } from "@/lib/toll-corridors";
 import type { TrafficCamera, TrafficIncident, TrafficPayload } from "@/lib/traffic-service";
 import type { CommutePayload } from "@/app/api/commute/route";
 import { CITY } from "@/lib/city";
-import GlancePanel, { type PanelView, type Section, type SheetSize } from "@/components/GlancePanel";
+import {
+  loadUsedRoutes,
+  rankRoutes,
+  recordUse,
+  routeId,
+  saveUsedRoutes,
+  type RankedRoute,
+  type UsedRoute,
+} from "@/lib/routes";
+import { ROUTE_BLUE, tollStretches, tripFeatures } from "@/lib/trip-map";
+import { buildVerdict, type LaneKey } from "@/lib/verdict";
+import GlancePanel, { type PanelView, type SheetSize, type Tab } from "@/components/GlancePanel";
+import RoadsTab, { hasRoadReports } from "@/components/RoadsTab";
 import MapControls, { type ThemePref } from "@/components/MapControls";
 import MetroDetail from "@/components/MetroDetail";
 import SearchView, { type SearchResult } from "@/components/SearchView";
+import RouteView from "@/components/RouteView";
+import RoutesHome from "@/components/RoutesHome";
 import TripView, { type PlaceForm, type TripPoint } from "@/components/TripView";
 import {
   emptySavedPlaces,
@@ -169,6 +183,38 @@ const DEFAULT_TRIP: { from: TripPoint; to: TripPoint } = {
   to: { label: "Downtown DC" },
 };
 
+/** Shown until the person has routes of their own. */
+const POPULAR_ROUTES: RankedRoute[] = (
+  [
+    ["fairfax", "downtown-dc"],
+    ["tysons", "dca"],
+  ] as const
+).flatMap(([a, b]) => {
+  const from = PRESET_PLACES.find((p) => p.id === a);
+  const to = PRESET_PLACES.find((p) => p.id === b);
+  return from && to
+    ? [{ id: routeId(from, to), from, to, uses: 0, lastUsed: 0, removable: false }]
+    : [];
+});
+
+/** How many routes the home screen checks and shows before "Show more". */
+const HOME_ROUTES = 4;
+
+async function getCommute(from: TripPoint, to: TripPoint): Promise<CommutePayload> {
+  const qs = new URLSearchParams({ from: from.label, to: to.label });
+  if (from.lat !== undefined && from.lon !== undefined) {
+    qs.set("fromLat", String(from.lat));
+    qs.set("fromLon", String(from.lon));
+  }
+  if (to.lat !== undefined && to.lon !== undefined) {
+    qs.set("toLat", String(to.lat));
+    qs.set("toLon", String(to.lon));
+  }
+  const r = await fetch(`/api/commute?${qs.toString()}`, { cache: "no-store" });
+  if (!r.ok) throw new Error("commute unavailable");
+  return (await r.json()) as CommutePayload;
+}
+
 const samePlace = (a: TripPoint, b: TripPoint) =>
   a.lat !== undefined && b.lat !== undefined
     ? Math.abs(a.lat - b.lat) < 1e-5 && Math.abs((a.lon ?? 0) - (b.lon ?? 0)) < 1e-5
@@ -237,10 +283,11 @@ export default function MetroApp() {
   const [stationFocus, setStationFocus] = useState<Station | null>(null);
   const [zoom, setZoom] = useState(DEFAULT_CAMERA.zoom);
   const [sheet, setSheet] = useState<SheetSize>("glance");
-  const [panelView, setPanelView] = useState<PanelView>("glance");
+  const [panelView, setPanelView] = useState<PanelView>("home");
   const [placeForm, setPlaceForm] = useState<PlaceForm | null>(null);
-  const [section, setSection] = useState<Section | null>(null);
-  // What the map draws. The panel always shows both car and Metro information.
+  const [tab, setTab] = useState<Tab>("routes");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  // What the map draws. It follows the tab, except that an open route always shows roads.
   const [mapLayer, setMapLayer] = useState<"trains" | "roads">("trains");
   const mapLayerRef = useRef<"trains" | "roads">("trains");
   const [pinnedCodes, setPinnedCodes] = useState<string[]>([]);
@@ -262,6 +309,14 @@ export default function MetroApp() {
   const [trip, setTrip] = useState<{ from: TripPoint; to: TripPoint }>(DEFAULT_TRIP);
   const tripRef = useRef(trip);
   const commuteReqRef = useRef(0);
+  const [tripOpen, setTripOpen] = useState(false);
+  const [lane, setLane] = useState<LaneKey>("express");
+  const laneRef = useRef<LaneKey>("express");
+  const [usedRoutes, setUsedRoutes] = useState<UsedRoute[]>([]);
+  const [routeData, setRouteData] = useState<Record<string, CommutePayload | null>>({});
+  const [showAllRoutes, setShowAllRoutes] = useState(false);
+  const [routesLoaded, setRoutesLoaded] = useState(false);
+  const [placePrefill, setPlacePrefill] = useState<TripPoint | undefined>(undefined);
   const [savedPlaces, setSavedPlaces] = useState<SavedPlacesStore>(emptySavedPlaces);
   const abMarkersRef = useRef<{ from?: maplibregl.Marker; to?: maplibregl.Marker }>({});
   const [dirGroup, setDirGroup] = useState<"eb-nb" | "wb-sb">("eb-nb");
@@ -403,14 +458,13 @@ export default function MetroApp() {
         document.activeElement?.tagName !== "TEXTAREA"
       ) {
         e.preventDefault();
-        setPanelView("search");
+        setPanelView("trip");
         setSheet("full");
       } else if (e.key === "Escape") {
         setQuery("");
         setSelectedId(null);
         setStationFocus(null);
         setInfoOpen(false);
-        setPanelView("glance");
         setSheet((cur) => (cur === "full" ? "glance" : cur));
       }
     };
@@ -477,11 +531,11 @@ export default function MetroApp() {
   function mapInsets(): { top: number; bottom: number; left: number; right: number } {
     const panel = document.querySelector<HTMLElement>(".bl-panel");
     if (window.innerWidth > 680) {
-      return { top: 24, bottom: 76, left: (panel?.getBoundingClientRect().right ?? 0) + 12, right: 24 };
+      return { top: 24, bottom: 40, left: (panel?.getBoundingClientRect().right ?? 0) + 12, right: 76 };
     }
     // Frame against the glance height even while details are open over the map.
-    const sheetH = Math.min(panel?.offsetHeight ?? 0, window.innerHeight * 0.5);
-    return { top: 68, bottom: sheetH + 56, left: 12, right: 12 };
+    const sheetH = Math.min(panel?.offsetHeight ?? 0, window.innerHeight * 0.58);
+    return { top: 20, bottom: sheetH + 24, left: 12, right: 60 };
   }
 
   /** Moves a camera target into the part of the map the panel doesn't cover. */
@@ -521,8 +575,11 @@ export default function MetroApp() {
     if (themeParam === "day" || themeParam === "night") {
       setThemePref(themeParam);
     }
-    if (modeParam === "compare" || modeParam === "tolls") setMapLayer("roads");
-    if (modeParam === "tolls") setSection("history");
+    if (modeParam === "tolls") {
+      setTab("roads");
+      setMapLayer("roads");
+      setHistoryOpen(true);
+    }
     if (trainParam || stationParam) {
       pendingDeepLinkRef.current = {
         train: trainParam || undefined,
@@ -630,7 +687,7 @@ export default function MetroApp() {
     }
   }
 
-  /** Runs the comparison for the current trip. Quiet refreshes keep the last answer on screen. */
+  /** Runs the comparison for the open route. Quiet refreshes keep the last answer on screen. */
   async function fetchCommute({ quiet = false }: { quiet?: boolean } = {}) {
     const { from, to } = tripRef.current;
     const req = ++commuteReqRef.current;
@@ -639,29 +696,19 @@ export default function MetroApp() {
       setCommuteError(null);
     }
     try {
-      const qs = new URLSearchParams({ from: from.label, to: to.label });
-      if (from.lat !== undefined && from.lon !== undefined) {
-        qs.set("fromLat", String(from.lat));
-        qs.set("fromLon", String(from.lon));
-      }
-      if (to.lat !== undefined && to.lon !== undefined) {
-        qs.set("toLat", String(to.lat));
-        qs.set("toLon", String(to.lon));
-      }
-      const r = await fetch(`/api/commute?${qs.toString()}`, { cache: "no-store" });
-      const json = await r.json();
-      // A newer trip was picked while this one was loading
+      const data = await getCommute(from, to);
+      setRouteData((prev) => ({ ...prev, [routeId(data.from, data.to)]: data }));
+      // A newer route was picked while this one was loading
       if (req !== commuteReqRef.current) return;
-      if (!r.ok) throw new Error("commute unavailable");
-      const data = json as CommutePayload;
       setCommuteData(data);
       setCommuteError(null);
       if (quiet) return;
-      const firstSeg = data.express.segments[0];
-      if (firstSeg) {
-        setDirGroup(firstSeg.direction === "EB" || firstSeg.direction === "NB" ? "eb-nb" : "wb-sb");
-      }
-      if (mapLayerRef.current === "roads") frameRoute(data);
+      setUsedRoutes((prev) => {
+        const next = recordUse(prev, data.from, data.to);
+        saveUsedRoutes(next);
+        return next;
+      });
+      chooseLane(buildVerdict(data).winner, data);
     } catch {
       if (req === commuteReqRef.current && !quiet) {
         setCommuteData(null);
@@ -672,31 +719,68 @@ export default function MetroApp() {
     }
   }
 
+  /** Shows one way of making the trip on the map and in the breakdown. */
+  function chooseLane(next: LaneKey, data = commuteData) {
+    setLane(next);
+    laneRef.current = next;
+    if (mapLayerRef.current === "roads") frameRoute(data);
+  }
+
   function frameRoute(data: CommutePayload | null) {
     const map = mapRef.current;
-    if (!map || !data || data.routeCoords.length < 2) return;
+    if (!map || !data) return;
+    const coords = tripFeatures(data, laneRef.current, networkRef.current).flatMap(
+      (f) => f.geometry.coordinates
+    );
     const bounds = new maplibregl.LngLatBounds();
-    for (const c of data.routeCoords) bounds.extend(c);
-    // Extra room so the A and B labels clear the panel
-    map.fitBounds(bounds, { padding: padded(window.innerWidth > 680 ? 72 : 36), pitch: 42, maxZoom: 12.6, duration: 950 });
+    for (const c of [...coords, [data.from.lon, data.from.lat], [data.to.lon, data.to.lat]]) {
+      bounds.extend(c as [number, number]);
+    }
+    // Extra room so the place names clear the panel
+    map.fitBounds(bounds, {
+      padding: padded(window.innerWidth > 680 ? 72 : 40),
+      pitch: 42,
+      maxZoom: 14,
+      duration: 950,
+    });
   }
 
   function startTrip(from: TripPoint, to: TripPoint) {
     const next = { from, to };
     tripRef.current = next;
     setTrip(next);
+    // Show the last answer for this route right away, then update it
+    const known =
+      from.lat !== undefined && from.lon !== undefined && to.lat !== undefined && to.lon !== undefined
+        ? routeData[routeId({ lat: from.lat, lon: from.lon }, { lat: to.lat, lon: to.lon })]
+        : undefined;
+    setCommuteData(known ?? null);
+    setTripOpen(true);
+    setTab("routes");
+    setPanelView("route");
+    setSheet("glance");
+    showRoads();
     void fetchCommute();
+  }
+
+  function closeTrip() {
+    commuteReqRef.current++;
+    setCommuteLoading(false);
+    setCommuteError(null);
+    setCommuteData(null);
+    setTripOpen(false);
+  }
+
+  function openPlaceForm(form: PlaceForm, prefill?: TripPoint) {
+    setPlaceForm(form);
+    setPlacePrefill(prefill);
+    setPanelView("trip");
+    setSheet("full");
   }
 
   function handleUpdateSavedPlaces(next: SavedPlacesStore) {
     setSavedPlaces(next);
     saveSavedPlaces(next);
-  }
-
-  function handleSelectSavedDest(store: SavedPlacesStore, destId: string) {
-    const dest = store.destinations.find((d) => d.id === destId);
-    handleUpdateSavedPlaces({ ...store, activeDestId: destId });
-    if (dest) startTrip(store.home ?? trip.from, dest);
   }
 
   function showRoads() {
@@ -705,6 +789,24 @@ export default function MetroApp() {
     setRideAlong(false);
     setMapLayer("roads");
     mapLayerRef.current = "roads";
+  }
+
+  /** Back to the tab's own screen, with the map that goes with it. */
+  function openTab(next: Tab) {
+    closeTrip();
+    setPlaceForm(null);
+    setPlacePrefill(undefined);
+    setQuery("");
+    setPanelView("home");
+    setTab(next);
+    if (next === "roads") {
+      showRoads();
+      focusRegionRoads();
+    } else if (mapLayerRef.current !== "trains") {
+      setMapLayer("trains");
+      mapLayerRef.current = "trains";
+      resetCoreView();
+    }
   }
 
   function selectIncident(inc: TrafficIncident) {
@@ -719,41 +821,85 @@ export default function MetroApp() {
 
   function selectStation(st: Station) {
     setQuery("");
-    setPanelView("glance");
+    setPanelView("home");
     setSheet("glance");
     setOrbiting(false);
     setRideAlong(false);
     setSelectedId(null);
+    closeTrip();
+    setTab("metro");
     setMapLayer("trains");
+    mapLayerRef.current = "trains";
     setStationFocus(st);
     flyTo(st.lon, st.lat, true);
   }
 
-  // Pick the opening trip: shared link, then saved places, then the default. Refresh it every 2 minutes.
+  // Load saved places and used routes. A shared link opens its route straight away.
   useEffect(() => {
-    const loaded = loadSavedPlaces();
-    setSavedPlaces(loaded);
+    setSavedPlaces(loadSavedPlaces());
+    setUsedRoutes(loadUsedRoutes());
+    setRoutesLoaded(true);
     const params = new URLSearchParams(window.location.search);
-    const fromParam = params.get("from");
-    const toParam = params.get("to");
-    const dest =
-      loaded.destinations.find((d) => d.id === loaded.activeDestId) ?? loaded.destinations[0];
-    if (fromParam || toParam) {
-      startTrip(
-        fromParam ? { label: fromParam } : DEFAULT_TRIP.from,
-        toParam ? { label: toParam } : DEFAULT_TRIP.to
-      );
-    } else {
-      startTrip(loaded.home ?? DEFAULT_TRIP.from, dest ?? DEFAULT_TRIP.to);
+    const from = params.get("from");
+    const to = params.get("to");
+    if (from && to) startTrip({ label: from }, { label: to });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const ranked = useMemo(() => rankRoutes(savedPlaces, usedRoutes), [savedPlaces, usedRoutes]);
+  const ownRoutes = ranked.length > 0;
+  const allRoutes = ownRoutes ? ranked : POPULAR_ROUTES;
+  const homeRoutes = showAllRoutes ? allRoutes : allRoutes.slice(0, HOME_ROUTES);
+
+  // Keep the routes on the home screen current while it is showing, one at a time to go easy on the sources
+  const homeRoutesRef = useRef(homeRoutes);
+  homeRoutesRef.current = homeRoutes;
+  const homeKey = routesLoaded && !tripOpen ? homeRoutes.map((r) => r.id).join("|") : "";
+  const routeAgeRef = useRef<Record<string, number>>({});
+  useEffect(() => {
+    if (!homeKey) return;
+    let live = true;
+    async function refresh() {
+      for (const r of homeRoutesRef.current) {
+        if (!live || document.hidden) return;
+        if (Date.now() - (routeAgeRef.current[r.id] ?? 0) < 110_000) continue;
+        try {
+          const data = await getCommute(r.from, r.to);
+          routeAgeRef.current[r.id] = Date.now();
+          if (live) setRouteData((prev) => ({ ...prev, [r.id]: data }));
+        } catch {
+          // Keep the last good answer if there is one
+          if (live) setRouteData((prev) => ({ ...prev, [r.id]: prev[r.id] ?? null }));
+        }
+      }
     }
+    void refresh();
+    const id = window.setInterval(refresh, 120_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [homeKey]);
+
+  // Keep the open route current
+  useEffect(() => {
+    if (!tripOpen) return;
     const id = window.setInterval(() => {
       if (!document.hidden) void fetchCommute({ quiet: true });
     }, 120_000);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [tripOpen]);
 
-  // Sync exact A (Origin/Home) and B (Destination) markers on the 3D map
+  const placeName = (pt: TripPoint) => {
+    if (savedPlaces.home && samePlace(savedPlaces.home, pt)) return "Home";
+    const saved = savedPlaces.destinations.find((d) => samePlace(d, pt));
+    return saved ? saved.name : pt.label.split(",")[0];
+  };
+
+  // Name the two ends of the open route on the map
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
@@ -774,8 +920,8 @@ export default function MetroApp() {
         }
         return;
       }
-      const badgeLetter = key === "from" ? "A" : "B";
-      const shortTxt = pt.label.split(",")[0].slice(0, 24);
+      const name = placeName(pt);
+      const shortTxt = name.length > 22 ? `${name.slice(0, 21).trimEnd()}…` : name;
       if (existing) {
         existing.setLngLat([pt.lon, pt.lat]);
         const lbl = existing.getElement().querySelector(".ab-pin-lbl");
@@ -784,10 +930,10 @@ export default function MetroApp() {
       }
       const el = document.createElement("div");
       el.className = "commute-ab-pin " + key;
-      el.innerHTML = `<span class="ab-pin-dot">${badgeLetter}</span><span class="ab-pin-lbl"></span>`;
+      el.innerHTML = `<span class="ab-pin-lbl"></span>`;
       const lbl = el.querySelector(".ab-pin-lbl");
       if (lbl) lbl.textContent = shortTxt;
-      const m = new maplibregl.Marker({ element: el, anchor: "bottom" })
+      const m = new maplibregl.Marker({ element: el, anchor: "bottom", offset: [0, -12] })
         .setLngLat([pt.lon, pt.lat])
         .addTo(map);
       abMarkersRef.current[key] = m;
@@ -795,7 +941,8 @@ export default function MetroApp() {
 
     upsertMarker("from", fromPt);
     upsertMarker("to", toPt);
-  }, [ready, mapLayer, commuteData]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, mapLayer, commuteData, savedPlaces]);
 
   async function fetchTraffic() {
     try {
@@ -821,7 +968,7 @@ export default function MetroApp() {
       if (lat > maxLat) maxLat = lat;
     }
     showRoads();
-    setSheet((cur) => (cur === "full" && window.innerWidth <= 680 && section !== "history" ? "glance" : cur));
+    setSheet((cur) => (cur === "full" && window.innerWidth <= 680 ? "glance" : cur));
     map.fitBounds(
       [[minLon, minLat], [maxLon, maxLat]],
       {
@@ -856,12 +1003,14 @@ export default function MetroApp() {
     const map = mapRef.current;
     if (!map || !ready) return;
     const isTolls = mapLayer === "roads";
+    const tripShown = isTolls && commuteData !== null;
     const tollLayerIds = [
-      "toll-corridors-glow",
       "toll-corridors-casing",
       "toll-corridors-core",
-      "commute-route-glow",
+      "commute-route-casing",
       "commute-route-line",
+      "commute-route-walk",
+      "commute-route-toll",
       "commute-endpoints-dot",
     ];
     for (const lid of tollLayerIds) {
@@ -869,16 +1018,31 @@ export default function MetroApp() {
         map.setLayoutProperty(lid, "visibility", isTolls ? "visible" : "none");
       }
     }
-    // Gently dim Metro tracks in Tolls mode so Express corridors pop
+    // On the Roads map, Metro steps back so the roads read first
+    const fade = (id: string, prop: string, normal: number, dim: number) => {
+      if (map.getLayer(id)) map.setPaintProperty(id, prop, isTolls ? dim : normal);
+    };
     for (const code of LINE_ORDER) {
-      if (map.getLayer("tracks-" + code)) {
-        map.setPaintProperty("tracks-" + code, "line-opacity", isTolls ? 0.18 : 0.52);
+      fade("tracks-" + code, "line-opacity", 0.52, 0.1);
+      fade("tracks-outer-" + code, "line-opacity", 0.94, 0.16);
+      fade("tracks-bed-" + code, "line-opacity", 0.98, 0.16);
+      for (const side of ["l", "r"]) {
+        const id = `tracks-rail-${side}-${code}`;
+        if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", isTolls ? "none" : "visible");
       }
+    }
+    for (const id of ["station-dots", "live-trains-halo", "live-trains-dot", "trains-3d"]) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", isTolls ? "none" : "visible");
+    }
+    // With a route open, toll roads become quiet context: no price colors competing with the route
+    if (map.getLayer("toll-corridors-core")) {
+      map.setPaintProperty("toll-corridors-core", "line-color", tripShown ? "#5d6875" : ["get", "color"]);
+      map.setPaintProperty("toll-corridors-core", "line-opacity", tripShown ? 0.7 : 0.98);
+      map.setPaintProperty("toll-corridors-casing", "line-opacity", tripShown ? 0 : 0.9);
     }
 
     const corrSrc = map.getSource("toll-corridors") as maplibregl.GeoJSONSource | undefined;
     if (corrSrc && tollsData) {
-      const activeIds = new Set(commuteData?.express.segments.map((s) => s.corridorId) || []);
       corrSrc.setData({
         type: "FeatureCollection",
         features: tollsData.corridors.map((c) => {
@@ -888,7 +1052,6 @@ export default function MetroApp() {
             properties: {
               id: c.id,
               color: heatColor(d.headlinePrice, d.status),
-              active: activeIds.has(c.id) ? 1 : 0,
             },
             geometry: {
               type: "LineString" as const,
@@ -901,29 +1064,10 @@ export default function MetroApp() {
 
     const routeSrc = map.getSource("commute-route") as maplibregl.GeoJSONSource | undefined;
     if (routeSrc) {
-      const feats: Array<{ type: "Feature"; properties: Record<string, unknown>; geometry: { type: "LineString"; coordinates: [number, number][] } }> = [];
-      if (commuteData?.routeCoords?.length) {
-        feats.push({
-          type: "Feature",
-          properties: { kind: "drive" },
-          geometry: { type: "LineString", coordinates: commuteData.routeCoords },
-        });
-      }
-      if (commuteData?.metro?.metroPractical !== false && commuteData?.metro?.accessCoords?.length) {
-        feats.push({
-          type: "Feature",
-          properties: { kind: "access" },
-          geometry: { type: "LineString", coordinates: commuteData.metro.accessCoords },
-        });
-      }
-      if (commuteData?.metro?.metroPractical !== false && commuteData?.metro?.egressCoords?.length) {
-        feats.push({
-          type: "Feature",
-          properties: { kind: "egress" },
-          geometry: { type: "LineString", coordinates: commuteData.metro.egressCoords },
-        });
-      }
-      routeSrc.setData({ type: "FeatureCollection", features: feats });
+      routeSrc.setData({
+        type: "FeatureCollection",
+        features: commuteData ? tripFeatures(commuteData, lane, networkRef.current) : [],
+      });
     }
 
     const epSrc = map.getSource("commute-endpoints") as maplibregl.GeoJSONSource | undefined;
@@ -934,39 +1078,26 @@ export default function MetroApp() {
           ? [
               {
                 type: "Feature",
-                properties: { color: "#10b981", kind: "from" },
+                properties: { color: "#ffffff", stroke: "#10151d" },
                 geometry: { type: "Point", coordinates: [commuteData.from.lon, commuteData.from.lat] },
               },
               {
                 type: "Feature",
-                properties: { color: "#38bdf8", kind: "to" },
+                properties: { color: ROUTE_BLUE, stroke: "#ffffff" },
                 geometry: { type: "Point", coordinates: [commuteData.to.lon, commuteData.to.lat] },
               },
-              ...(commuteData.metro?.originStation
-                ? [
-                    {
-                      type: "Feature" as const,
-                      properties: { color: "#f59e0b", kind: "orig-station" },
-                      geometry: {
-                        type: "Point" as const,
-                        coordinates: [commuteData.metro.originStation.lon, commuteData.metro.originStation.lat],
-                      },
-                    },
-                    {
-                      type: "Feature" as const,
-                      properties: { color: "#a855f7", kind: "dest-station" },
-                      geometry: {
-                        type: "Point" as const,
-                        coordinates: [commuteData.metro.destStation.lon, commuteData.metro.destStation.lat],
-                      },
-                    },
-                  ]
+              ...(lane === "metro"
+                ? [commuteData.metro.originStation, commuteData.metro.destStation].map((st) => ({
+                    type: "Feature" as const,
+                    properties: { color: "#ffffff", stroke: "#10151d" },
+                    geometry: { type: "Point" as const, coordinates: [st.lon, st.lat] },
+                  }))
                 : []),
             ]
           : [],
       });
     }
-  }, [ready, mapLayer, tollsData, commuteData, dirGroup]);
+  }, [ready, mapLayer, tollsData, commuteData, dirGroup, lane]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1664,15 +1795,6 @@ export default function MetroApp() {
       );
     }
 
-    // Enhance neon glow on Express Lanes and Metro tracks in Night mode
-    if (map.getLayer("toll-corridors-glow")) {
-      safePaint("toll-corridors-glow", "line-blur", isNight ? 13 : 9);
-      safePaint(
-        "toll-corridors-glow",
-        "line-opacity",
-        isNight ? ["case", ["==", ["get", "active"], 1], 0.82, 0.56] : ["case", ["==", ["get", "active"], 1], 0.56, 0.34],
-      );
-    }
     if (map.getLayer("toll-corridors-casing")) {
       safePaint("toll-corridors-casing", "line-color", isNight ? "#070b12" : "#11161e");
     }
@@ -1898,18 +2020,6 @@ export default function MetroApp() {
     });
 
     map.addLayer({
-      id: "toll-corridors-glow",
-      type: "line",
-      source: "toll-corridors",
-      layout: { "line-cap": "round", "line-join": "round", visibility: "none" },
-      paint: {
-        "line-color": ["get", "color"],
-        "line-width": ["interpolate", ["linear"], ["zoom"], 9, 14, 13, 24],
-        "line-opacity": ["case", ["==", ["get", "active"], 1], 0.56, 0.34],
-        "line-blur": 9,
-      },
-    });
-    map.addLayer({
       id: "toll-corridors-casing",
       type: "line",
       source: "toll-corridors",
@@ -1931,29 +2041,42 @@ export default function MetroApp() {
         "line-opacity": 0.98,
       },
     });
+    const routeWidth = (extra: number): maplibregl.ExpressionSpecification => [
+      "interpolate", ["linear"], ["zoom"], 9, 4.5 + extra, 13, 7.5 + extra,
+    ];
+    const routeLayout = { "line-cap": "round", "line-join": "round", visibility: "none" } as const;
     map.addLayer({
-      id: "commute-route-glow",
+      id: "commute-route-casing",
       type: "line",
       source: "commute-route",
-      layout: { "line-cap": "round", "line-join": "round", visibility: "none" },
-      paint: {
-        "line-color": "#38bdf8",
-        "line-width": 8,
-        "line-opacity": 0.25,
-        "line-blur": 4,
-      },
+      filter: ["in", ["get", "kind"], ["literal", ["drive", "rail"]]],
+      layout: routeLayout,
+      paint: { "line-color": "#ffffff", "line-width": routeWidth(3.5) },
     });
     map.addLayer({
       id: "commute-route-line",
       type: "line",
       source: "commute-route",
-      layout: { "line-cap": "round", "line-join": "round", visibility: "none" },
-      paint: {
-        "line-color": "#e0f2fe",
-        "line-width": 2.6,
-        "line-dasharray": [2.2, 1.8],
-        "line-opacity": 0.92,
-      },
+      filter: ["in", ["get", "kind"], ["literal", ["drive", "rail"]]],
+      layout: routeLayout,
+      paint: { "line-color": ["get", "color"], "line-width": routeWidth(0) },
+    });
+    map.addLayer({
+      id: "commute-route-walk",
+      type: "line",
+      source: "commute-route",
+      filter: ["==", ["get", "kind"], "walk"],
+      layout: routeLayout,
+      paint: { "line-color": ROUTE_BLUE, "line-width": 5, "line-dasharray": [0.1, 1.9] },
+    });
+    // Lane markings down the middle of the route wherever it runs in the Express Lanes
+    map.addLayer({
+      id: "commute-route-toll",
+      type: "line",
+      source: "commute-route",
+      filter: ["==", ["get", "kind"], "toll"],
+      layout: { "line-join": "round", visibility: "none" },
+      paint: { "line-color": "#ffffff", "line-width": 1.8, "line-dasharray": [5, 4] },
     });
     map.addLayer({
       id: "commute-endpoints-dot",
@@ -1963,7 +2086,7 @@ export default function MetroApp() {
       paint: {
         "circle-radius": 7.5,
         "circle-color": ["get", "color"],
-        "circle-stroke-color": "#ffffff",
+        "circle-stroke-color": ["get", "stroke"],
         "circle-stroke-width": 2.5,
       },
     });
@@ -2293,7 +2416,7 @@ export default function MetroApp() {
       return r.width > 0 && r.height > 0 ? r : null;
     };
     let topEdge = 0;
-    for (const sel of [".bl-header", ".following-pill"]) {
+    for (const sel of [".following-pill"]) {
       const r = visible(document.querySelector(sel));
       if (r) topEdge = Math.max(topEdge, r.bottom - mapTop);
     }
@@ -2341,12 +2464,14 @@ export default function MetroApp() {
   }
 
   function focusRegionRoads() {
-    mapRef.current?.easeTo({
-      ...TOLLS_CAMERA,
-      offset: insetOffset(),
-      duration: 950,
-      essential: true,
-    });
+    // From Centreville to DC and Springfield to McLean: every toll road in the metro core
+    mapRef.current?.fitBounds(
+      [
+        [-77.44, 38.775],
+        [-77.03, 38.965],
+      ],
+      { padding: padded(8), pitch: TOLLS_CAMERA.pitch, bearing: TOLLS_CAMERA.bearing, duration: 950 }
+    );
   }
 
   function locateMe() {
@@ -2596,20 +2721,6 @@ export default function MetroApp() {
       .filter((s): s is Station => Boolean(s));
   }, [network, pinnedCodes]);
 
-  const primaryPinnedChip = useMemo(() => {
-    const st = pinnedStations[0];
-    if (!st) return null;
-    const preds = (pinnedPredictions[st.code] || []).filter((p) => p.minutes !== null);
-    const catchable = preds.find((p) => p.minutes !== null && p.minutes >= leaveBufferMin);
-    const leaveIn =
-      catchable && catchable.minutes !== null ? catchable.minutes - leaveBufferMin : null;
-    return {
-      station: st,
-      leaveIn,
-      nextMin: preds[0]?.minutes ?? null,
-    };
-  }, [pinnedStations, pinnedPredictions, leaveBufferMin]);
-
   const visibleStationMarkers = useMemo(() => {
     if (!ready || !map || !network || typeof window === "undefined") return [];
     const w = window.innerWidth;
@@ -2692,7 +2803,7 @@ export default function MetroApp() {
 
   const visibleTollPills = useMemo(() => {
     const map = mapRef.current;
-    if (!map || !ready || mapLayer !== "roads" || !tollsData) return [];
+    if (!map || !ready || mapLayer !== "roads" || commuteData || !tollsData) return [];
     const w = map.getCanvas().clientWidth;
     const h = map.getCanvas().clientHeight;
     const inset = mapInsets();
@@ -2702,17 +2813,52 @@ export default function MetroApp() {
       x: number;
       y: number;
     }> = [];
+    const majors = (trafficData?.incidents ?? [])
+      .filter((i) => i.isHighImpact)
+      .map((i) => map.project([i.lon, i.lat]));
     for (const pill of tollsData.pills) {
       if (pill.directionGroup !== dirGroup) continue;
       const p = map.project([pill.lon, pill.lat]);
       if (p.x < inset.left + 56 || p.x > w - 62 || p.y < inset.top + 14 || p.y > h - inset.bottom - 10) continue;
       if (placed.some((q) => Math.abs(q.x - p.x) < 126 && Math.abs(q.y - p.y) < 42)) continue;
-      placed.push({ x: p.x, y: p.y });
-      out.push({ pill, x: p.x, y: p.y });
+      // Lift the price clear of a major incident at the same spot
+      const blocked = majors.some((m) => Math.abs(m.x - p.x) < 76 && Math.abs(m.y - p.y) < 34);
+      const y = blocked ? p.y - 40 : p.y;
+      placed.push({ x: p.x, y });
+      out.push({ pill, x: p.x, y });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, mapLayer, tollsData, dirGroup, zoom, tick]);
+  }, [ready, mapLayer, commuteData, tollsData, trafficData, dirGroup, zoom, tick]);
+
+  const tollPath = useMemo(
+    () =>
+      commuteData
+        ? tollStretches(commuteData).reduce<[number, number][]>((a, b) => (b.length > a.length ? b : a), [])
+        : [],
+    [commuteData]
+  );
+
+  // The route's single price tag, placed along the toll stretch where it clears both place names
+  const tollTag = useMemo(() => {
+    const map = mapRef.current;
+    const toll = commuteData?.express.totalToll;
+    if (!map || !ready || mapLayer !== "roads" || lane !== "express" || !commuteData) return null;
+    if (toll === null || toll === undefined || tollPath.length < 2) return null;
+    const inset = mapInsets();
+    const w = map.getCanvas().clientWidth;
+    const h = map.getCanvas().clientHeight;
+    const ends = [commuteData.from, commuteData.to].map((q) => map.project([q.lon, q.lat]));
+    for (const t of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+      const q = map.project(tollPath[Math.floor(t * (tollPath.length - 1))]);
+      const y = q.y + 24;
+      if (q.x < inset.left + 60 || q.x > w - 60 || y < inset.top || y > h - inset.bottom) continue;
+      if (ends.some((e) => Math.abs(e.x - q.x) < 120 && Math.abs(e.y - 28 - y) < 34)) continue;
+      return { x: q.x, y, text: toll === 0 ? "Express, free" : `Express, $${toll.toFixed(2)}` };
+    }
+    return null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, mapLayer, lane, commuteData, tollPath, zoom, tick]);
 
   const affectedLines = useMemo(() => {
     const set = new Set<LineCode>();
@@ -2730,17 +2876,26 @@ export default function MetroApp() {
     const inset = mapInsets();
     const placed: Array<{ x: number; y: number }> = visibleTollPills.map((v) => ({ x: v.x, y: v.y }));
     const out: Array<{ incident: TrafficIncident; x: number; y: number }> = [];
-    for (const inc of trafficData.incidents) {
+    // With a route open, only what affects it. Otherwise only the major ones.
+    const list = commuteData
+      ? lane === "metro"
+        ? []
+        : commuteData.freeLanes.nearbyIncidents
+      : trafficData.incidents.filter((i) => i.isHighImpact);
+    if (selectedIncident && !list.some((i) => i.id === selectedIncident.id)) {
+      list.unshift(selectedIncident);
+    }
+    for (const inc of list) {
       const p = map.project([inc.lon, inc.lat]);
       if (p.x < inset.left + 14 || p.x > w - 34 || p.y < inset.top + 14 || p.y > h - inset.bottom - 10) continue;
       if (placed.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 38)) continue;
       placed.push({ x: p.x, y: p.y });
       out.push({ incident: inc, x: p.x, y: p.y });
-      if (out.length >= 18) break;
+      if (out.length >= 6) break;
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, mapLayer, showIncidents, trafficData, visibleTollPills, zoom, tick]);
+  }, [ready, mapLayer, lane, commuteData, selectedIncident, showIncidents, trafficData, visibleTollPills, zoom, tick]);
 
   const visibleCameraPins = useMemo(() => {
     const map = mapRef.current;
@@ -2772,35 +2927,43 @@ export default function MetroApp() {
 
   const detailOpen = Boolean(selected || stationFocus);
 
-  const activeSaved = savedPlaces.destinations.find(
-    (d) => samePlace(d, trip.to) || samePlace(d, trip.from)
-  );
-  const placeName = (pt: TripPoint) => {
-    if (savedPlaces.home && samePlace(savedPlaces.home, pt)) return "Home";
-    const saved = savedPlaces.destinations.find((d) => samePlace(d, pt));
-    return saved ? saved.name : pt.label.split(",")[0];
-  };
-  const quickPlaces = QUICK_DEST_IDS.flatMap((id) => PRESET_PLACES.filter((q) => q.id === id));
   const suggestedStations = CITY.quickStationCodes.flatMap(
     (code) => network?.stations.filter((st) => st.code === code) ?? []
   );
 
-  const metroSummary = (() => {
-    const badge = alerts.length > 0 ? `${alerts.length} alert${alerts.length > 1 ? "s" : ""}` : null;
-    if (primaryPinnedChip) {
-      const name = primaryPinnedChip.station.name.split("/")[0];
-      const { leaveIn } = primaryPinnedChip;
-      if (leaveIn !== null) {
-        return { text: leaveIn <= 0 ? `Leave now for ${name}` : `Leave for ${name} in ${leaveIn} min`, badge };
-      }
+  const isSavedPlace = (pt: TripPoint) =>
+    Boolean(savedPlaces.home && samePlace(savedPlaces.home, pt)) ||
+    savedPlaces.destinations.some((d) => samePlace(d, pt));
+  const openRoute = commuteData
+    ? ranked.find((r) => r.id === routeId(commuteData.from, commuteData.to))
+    : undefined;
+
+  const mini = (() => {
+    if (!tripOpen && tab === "roads") {
+      const n = hasRoadReports(trafficData) ? trafficData.summary.highImpactCount : null;
+      return { label: "Roads", value: n === null ? "" : n > 0 ? `${n} major delay${n > 1 ? "s" : ""}` : "No major delays" };
     }
-    if (mode !== "live") return { text: "Showing simulated trains", badge };
-    if (badge) {
-      const names = LINE_ORDER.filter((c) => affectedLines.has(c)).map((c) => LINE_META[c].name);
-      return { text: names.length ? `${names.join(", ")} affected` : "Service alert", badge };
+    if (!tripOpen && tab === "metro") {
+      return { label: "Metro", value: mode === "live" ? `${visibleTrains.length} trains` : "Simulated trains" };
     }
-    return { text: "All lines running normally", badge };
+    const top = homeRoutes[0];
+    const data = tripOpen ? commuteData : top ? routeData[top.id] : null;
+    const label = tripOpen
+      ? `${placeName(trip.from)} to ${placeName(trip.to)}`
+      : top
+      ? `${placeName(top.from)} to ${placeName(top.to)}`
+      : "Your routes";
+    if (!data) return { label, value: commuteError ? "Unavailable" : "Checking…" };
+    const v = buildVerdict(data);
+    const best = v.lanes.find((l) => l.key === v.winner);
+    return { label, value: best ? `${best.name} ${best.min} min, ${best.cost}` : "" };
   })();
+
+  const setupPrompt = !savedPlaces.home
+    ? "Set your Home to see your own routes here"
+    : savedPlaces.destinations.length === 0
+    ? "Add Work, the gym, or another place you go often"
+    : null;
 
   return (
     <div className={"map-root bl-sheet-" + sheet + (detailOpen ? " bl-has-detail" : "")}>
@@ -2809,36 +2972,99 @@ export default function MetroApp() {
       <GlancePanel
         size={sheet}
         onSize={setSheet}
-        view={panelView}
-        onView={(v) => {
-          setPlaceForm(null);
-          setQuery("");
-          setPanelView(v);
+        tab={tab}
+        onTab={(t) => {
+          openTab(t);
+          if (sheet === "full") setSheet("glance");
         }}
-        subview={
-          panelView === "trip" ? (
+        attention={{
+          roads:
+            hasRoadReports(trafficData) && trafficData.summary.highImpactCount > 0
+              ? `${trafficData.summary.highImpactCount} major`
+              : undefined,
+          metro: alerts.length > 0 ? `${alerts.length} alert${alerts.length > 1 ? "s" : ""}` : undefined,
+        }}
+        view={panelView}
+        scrollKey={`${tab} ${panelView} ${sheet === "glance"} ${trip.from.label} ${trip.to.label}`}
+        onBack={() => {
+          setSheet("glance");
+          if (panelView !== "route" && tripOpen) {
+            setPlaceForm(null);
+            setPlacePrefill(undefined);
+            setPanelView("route");
+            return;
+          }
+          openTab(tab);
+        }}
+        onSearch={() => {
+          setPlaceForm(null);
+          if (tab === "metro") {
+            setPanelView("search");
+          } else {
+            closeTrip();
+            setPanelView("trip");
+          }
+          setSheet("full");
+        }}
+        onAddPlace={() => openPlaceForm(savedPlaces.home ? "new" : "home")}
+        mini={mini}
+      >
+        {panelView === "route" ? (
+            <RouteView
+              from={placeName(commuteData?.from ?? trip.from)}
+              to={placeName(commuteData?.to ?? trip.to)}
+              commute={commuteData}
+              loading={commuteLoading}
+              failed={commuteError !== null}
+              lane={lane}
+              onBack={() => openTab("routes")}
+              onLane={(l) => {
+                showRoads();
+                chooseLane(l);
+              }}
+              onEdit={() => {
+                setPanelView("trip");
+                setSheet("full");
+              }}
+              onSwap={() => startTrip(trip.to, trip.from)}
+              onRetry={() => void fetchCommute()}
+              onShare={() => copyShareLink({ from: trip.from.label, to: trip.to.label })}
+              onSavePlace={
+                commuteData && !isSavedPlace(commuteData.to)
+                  ? () => openPlaceForm("new", commuteData.to)
+                  : null
+              }
+              onRemove={
+                openRoute?.removable
+                  ? () => {
+                      const next = usedRoutes.filter((r) => routeId(r.from, r.to) !== openRoute.id);
+                      setUsedRoutes(next);
+                      saveUsedRoutes(next);
+                      closeTrip();
+                      setPanelView("home");
+                    }
+                  : null
+              }
+            />
+        ) : panelView === "trip" ? (
             <TripView
               key={placeForm === null ? "trip" : "place"}
-              from={trip.from}
-              to={trip.to}
+              from={tripOpen ? trip.from : savedPlaces.home ?? { label: "" }}
+              to={tripOpen ? trip.to : { label: "" }}
               savedPlaces={savedPlaces}
               initialForm={placeForm}
-              onSubmitTrip={(from, to) => {
-                setPanelView("glance");
-                setSheet("glance");
-                showRoads();
-                startTrip(from, to);
-              }}
+              prefill={placePrefill}
+              onSubmitTrip={startTrip}
               onSavePlaces={handleUpdateSavedPlaces}
               onSavedPlace={(next) => {
-                setPanelView("glance");
-                setSheet("glance");
                 handleUpdateSavedPlaces(next);
-                const dest = next.destinations.find((d) => d.id === next.activeDestId);
-                startTrip(next.home ?? trip.from, dest ?? trip.to);
+                setPlaceForm(null);
+                setPlacePrefill(undefined);
+                setSheet("glance");
+                setPanelView(tripOpen ? "route" : "home");
               }}
             />
-          ) : (
+        ) : panelView === "search" ? (
             <SearchView
               inputRef={searchInputRef}
               query={query}
@@ -2848,60 +3074,41 @@ export default function MetroApp() {
               onPickStation={selectStation}
               onPickTrain={(t) => {
                 setQuery("");
-                setPanelView("glance");
+                setPanelView("home");
                 setSheet("glance");
                 setOrbiting(false);
                 setStationFocus(null);
+                closeTrip();
+                setTab("metro");
                 setMapLayer("trains");
+                mapLayerRef.current = "trains";
                 setSelectedId(t.id);
                 setRideAlong(true);
                 flyTo(t.lon, t.lat, true);
               }}
             />
-          )
-        }
-        savedPlaces={savedPlaces}
-        quickPlaces={quickPlaces}
-        activePlaceId={activeSaved?.id ?? null}
-        tripLabel={{ from: placeName(trip.from), to: placeName(trip.to) }}
-        onPickSaved={(id) => handleSelectSavedDest(savedPlaces, id)}
-        onPickQuick={(q) => startTrip(trip.from, { label: q.label, lat: q.lat, lon: q.lon })}
-        onAddPlace={() => {
-          setPlaceForm(savedPlaces.home ? "new" : "home");
-          setPanelView("trip");
-          setSheet("full");
-        }}
-        onSwap={() => startTrip(trip.to, trip.from)}
-        onShare={() => copyShareLink({ mode: "compare", from: trip.from.label, to: trip.to.label })}
-        commute={commuteData}
-        commuteLoading={commuteLoading}
-        commuteError={commuteError}
-        onRetry={() => void fetchCommute()}
-        onOpenLane={() => {
-          if (window.innerWidth <= 680) setSheet("full");
-          showRoads();
-          frameRoute(commuteData);
-        }}
-        tolls={tollsData}
-        tollsDown={tollsDown}
-        dirGroup={dirGroup}
-        onDirGroupChange={setDirGroup}
-        onFocusCorridor={focusCorridor}
-        traffic={trafficData}
-        trafficDown={trafficDown}
-        onSelectIncident={selectIncident}
-        showCameras={showCameras}
-        onToggleCameras={() => {
-          setShowCameras((v) => !v);
-          if (!showCameras) {
-            showRoads();
-            if (window.innerWidth <= 680) setSheet("mini");
-          }
-        }}
-        section={section}
-        onSection={setSection}
-        metroSummary={metroSummary}
-        metroDetail={
+        ) : tab === "roads" ? (
+          <RoadsTab
+            tolls={tollsData}
+            tollsDown={tollsDown}
+            dirGroup={dirGroup}
+            onDirGroupChange={setDirGroup}
+            onFocusCorridor={focusCorridor}
+            traffic={trafficData}
+            trafficDown={trafficDown}
+            onSelectIncident={selectIncident}
+            showCameras={showCameras}
+            onToggleCameras={() => {
+              setShowCameras((v) => !v);
+              if (!showCameras && window.innerWidth <= 680) setSheet("mini");
+            }}
+            historyOpen={historyOpen}
+            onHistoryOpen={(open) => {
+              setHistoryOpen(open);
+              if (open) setSheet("full");
+            }}
+          />
+        ) : tab === "metro" ? (
           <MetroDetail
             live={mode === "live"}
             trainCount={visibleTrains.length}
@@ -2918,8 +3125,38 @@ export default function MetroApp() {
               setSheet("full");
             }}
           />
-        }
-      />
+        ) : (
+          <>
+          <RoutesHome
+            own={ownRoutes}
+            items={homeRoutes.map((r) => ({
+              id: r.id,
+              from: placeName(r.from),
+              to: placeName(r.to),
+              commute: routeData[r.id],
+            }))}
+            hiddenCount={allRoutes.length - homeRoutes.length}
+            onShowAll={() => {
+              setShowAllRoutes(true);
+              setSheet("full");
+            }}
+            onOpen={(id) => {
+              const r = allRoutes.find((x) => x.id === id);
+              if (r) startTrip(r.from, r.to);
+            }}
+          />
+            {setupPrompt && (
+              <button
+                type="button"
+                className="bl-setup"
+                onClick={() => openPlaceForm(savedPlaces.home ? "new" : "home")}
+              >
+                {setupPrompt}
+              </button>
+            )}
+          </>
+        )}
+      </GlancePanel>
 
       {/* Following Train Floating Pill */}
       {selected && rideAlong && (
@@ -2996,6 +3233,12 @@ export default function MetroApp() {
           </div>
         );
       })}
+
+      {tollTag && (
+        <div className="bl-toll-tag" style={{ left: tollTag.x, top: tollTag.y }}>
+          {tollTag.text}
+        </div>
+      )}
 
       {mapLayer === "roads" && visibleIncidentPins.map(({ incident, x, y }) => (
         <button
@@ -3391,16 +3634,6 @@ export default function MetroApp() {
 
       <MapControls
         layer={mapLayer}
-        onLayer={(l) => {
-          if (l === "roads") {
-            showRoads();
-            if (commuteData) frameRoute(commuteData);
-            else focusRegionRoads();
-          } else {
-            setMapLayer("trains");
-            resetCoreView();
-          }
-        }}
         onLocate={locateMe}
         showCameras={showCameras}
         onShowCameras={setShowCameras}

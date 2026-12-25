@@ -62,9 +62,11 @@ export default function LaneDetail({ lane, commute }: { lane: LaneKey; commute: 
         <Row label="Distance" value={`${commute.distanceMiles} mi`} />
         <Row
           label="Traffic"
-          note={freeLanes.delayMin > 0 ? freeLanes.delayNote : undefined}
           value={freeLanes.delayMin > 0 ? `+${freeLanes.delayMin} min` : "Normal"}
         />
+        {freeLanes.nearbyIncidents.slice(0, 2).map((i) => (
+          <Row key={i.id} label={i.type} note={i.location} value={i.route} />
+        ))}
         <Row label="Parking, not included" value={metro.driveParkingNote} />
       </div>
     );

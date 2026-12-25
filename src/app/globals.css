@@ -931,12 +931,6 @@ button.detail-row:hover {
   flex-direction: column;
   gap: 8px;
 }
-.inc-summary-headline {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: #f8fafc;
-  line-height: 1.35;
-}
 .inc-corridor-chips {
   display: flex;
   flex-wrap: wrap;
@@ -1500,23 +1494,6 @@ button.detail-row:hover {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   pointer-events: none;
   white-space: nowrap;
-}
-.commute-ab-pin .ab-pin-dot {
-  width: 19px;
-  height: 19px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  font-weight: 800;
-  color: #041320;
-}
-.commute-ab-pin.from .ab-pin-dot {
-  background: #10b981;
-}
-.commute-ab-pin.to .ab-pin-dot {
-  background: #38bdf8;
 }
 .commute-ab-pin .ab-pin-lbl {
   font-size: 11px;
