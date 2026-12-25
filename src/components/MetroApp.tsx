@@ -3040,8 +3040,7 @@ export default function MetroApp() {
                       const next = usedRoutes.filter((r) => routeId(r.from, r.to) !== openRoute.id);
                       setUsedRoutes(next);
                       saveUsedRoutes(next);
-                      closeTrip();
-                      setPanelView("home");
+                      openTab("routes");
                     }
                   : null
               }
