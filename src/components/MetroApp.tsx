@@ -2885,7 +2885,7 @@ export default function MetroApp() {
           <span className="float-hamburger">{hudOpen ? "✕" : "☰"}</span>
           <span className="hud-brand">
             Bestlane
-            <span className="hud-brand-tag float-hide-sm">DC</span>
+            <span className="hud-brand-tag">DC</span>
           </span>
         </button>
 
@@ -3385,8 +3385,21 @@ export default function MetroApp() {
           </>
         )}
 
-        {/* Mobile-only drawer controls (theme + secondary 3D camera controls moved off top/bottom bars) */}
+        {/* Mobile-only drawer controls (pins, theme + secondary 3D camera controls moved off top/bottom bars) */}
         <div className="drawer-mobile-controls" aria-label="Map display controls">
+          <div className="drawer-ctrl-row">
+            <span className="drawer-ctrl-label">Stations</span>
+            <button
+              type="button"
+              className={"drawer-cam-btn" + (pinnedOpen ? " active" : "")}
+              onClick={() => {
+                setPinnedOpen((v) => !v);
+                setHudOpen(false);
+              }}
+            >
+              ★ {primaryPinnedChip ? primaryPinnedChip.station.name.split("/")[0].split("-")[0] : "Pin Home"}
+            </button>
+          </div>
           <div className="drawer-ctrl-row">
             <span className="drawer-ctrl-label">Theme</span>
             <div className="theme-pill" role="group" aria-label="Map theme">

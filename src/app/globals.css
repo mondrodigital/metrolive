@@ -4679,8 +4679,23 @@ button.detail-row:hover {
     display: inline;
   }
 
-  .float-theme {
+  .float-theme,
+  .float-pin-pill {
     display: none !important;
+  }
+
+  .float-brand-btn .hud-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .float-brand-btn .hud-brand-tag {
+    font-size: 9px;
+    padding: 2px 5px;
+    border-radius: 6px;
+    line-height: 1;
+    letter-spacing: 0.06em;
   }
 
   .dock-hide-sm {
