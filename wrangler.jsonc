@@ -10,5 +10,11 @@
   },
   "observability": {
     "enabled": true
+  },
+  // Branch builds get their own test URL and never touch the live site.
+  "previews": {
+    "observability": {
+      "enabled": true
+    }
   }
 }
