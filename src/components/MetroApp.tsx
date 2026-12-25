@@ -296,9 +296,7 @@ export default function MetroApp() {
         resolvedThemeRef.current = resolved;
         setResolvedTheme(resolved);
       }
-      if (window.innerWidth <= 680 && sp.get("mode") === "tolls") {
-        setMobileCompact(true);
-      }
+      // Note: mobileCompact=false for tolls mode so corridor cards are visible
     } catch {
       // ignore
     }

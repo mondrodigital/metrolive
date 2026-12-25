@@ -4587,9 +4587,8 @@ button.detail-row:hover {
 .inc-compact-bar {
   width: 100%;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   padding: 10px 12px;
   border: none;
   background: transparent;
@@ -4598,6 +4597,13 @@ button.detail-row:hover {
   cursor: pointer;
   font: inherit;
 }
+.inc-compact-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
 .inc-compact-left {
   display: flex;
   align-items: center;
@@ -4605,17 +4611,17 @@ button.detail-row:hover {
   min-width: 0;
 }
 .inc-compact-title {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   color: #94a3b8;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   flex-shrink: 0;
 }
 .inc-compact-badge {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 2px 7px;
+  padding: 2px 6px;
   border-radius: 999px;
   flex-shrink: 0;
   white-space: nowrap;
@@ -4631,20 +4637,20 @@ button.detail-row:hover {
 .inc-compact-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 .inc-compact-summary {
-  font-size: 11.5px;
-  color: #94a3b8;
+  font-size: 11px;
+  color: #cbd5e1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 180px;
+  max-width: 100%;
 }
 @media (max-width: 400px) {
   .inc-compact-summary {
-    display: none;
+    max-width: 160px;
   }
 }
 .inc-compact-body {
