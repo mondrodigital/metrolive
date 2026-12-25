@@ -28,6 +28,7 @@ import { PRESET_PLACES, type CorridorId } from "@/lib/toll-corridors";
 import type { TrafficCamera, TrafficIncident, TrafficPayload } from "@/lib/traffic-service";
 import type { CommutePayload } from "@/app/api/commute/route";
 import { CITY } from "@/lib/city";
+import { mergePlaces, placesLink, readPlacesLink } from "@/lib/places-link";
 import {
   loadUsedRoutes,
   rankRoutes,
@@ -836,8 +837,18 @@ export default function MetroApp() {
 
   // Load saved places and used routes. A shared link opens its route straight away.
   useEffect(() => {
-    setSavedPlaces(loadSavedPlaces());
-    setUsedRoutes(loadUsedRoutes());
+    let mine = { saved: loadSavedPlaces(), used: loadUsedRoutes() };
+    const link = readPlacesLink(window.location.hash);
+    if (link) {
+      mine = mergePlaces(mine, link);
+      saveSavedPlaces(mine.saved);
+      saveUsedRoutes(mine.used);
+      // Take the addresses out of the address bar so they aren't shared by accident
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      showToast("Your places are saved in this browser");
+    }
+    setSavedPlaces(mine.saved);
+    setUsedRoutes(mine.used);
     setRoutesLoaded(true);
     const params = new URLSearchParams(window.location.search);
     const from = params.get("from");
@@ -3055,6 +3066,14 @@ export default function MetroApp() {
               prefill={placePrefill}
               onSubmitTrip={startTrip}
               onSavePlaces={handleUpdateSavedPlaces}
+              onCopyPlaces={() => {
+                const copied = navigator.clipboard?.writeText(placesLink(savedPlaces, usedRoutes));
+                if (!copied) return showToast("Copying is blocked in this browser");
+                copied.then(
+                  () => showToast("Link copied. Open it in your other browser."),
+                  () => showToast("Copying is blocked in this browser")
+                );
+              }}
               onSavedPlace={(next) => {
                 handleUpdateSavedPlaces(next);
                 setPlaceForm(null);

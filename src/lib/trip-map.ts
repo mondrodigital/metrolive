@@ -1,5 +1,5 @@
 import type { CommutePayload } from "@/app/api/commute/route";
-import { cumulative, nearestDistOnPath } from "@/lib/geo";
+import { cumulative, metersToPath, nearestDistOnPath, resample } from "@/lib/geo";
 import { CORRIDOR_GEOMETRY } from "@/lib/toll-corridors";
 import { VIVID_LINE_COLOR } from "@/lib/train-model";
 import { LINE_ORDER, type LineCode, type Network } from "@/lib/types";
@@ -26,23 +26,6 @@ const line = (kind: TripKind, coordinates: Coord[], color = ROUTE_BLUE): TripFea
   geometry: { type: "LineString", coordinates },
 });
 
-/** Meters from a point to a polyline, measured to its segments because corridor points are sparse. */
-function metersToPath(p: Coord, path: Coord[]): number {
-  const kx = 111_320 * Math.cos((p[1] * Math.PI) / 180);
-  const ky = 110_540;
-  let best = Infinity;
-  for (let i = 1; i < path.length; i++) {
-    const ax = (path[i - 1][0] - p[0]) * kx;
-    const ay = (path[i - 1][1] - p[1]) * ky;
-    const dx = (path[i][0] - path[i - 1][0]) * kx;
-    const dy = (path[i][1] - path[i - 1][1]) * ky;
-    const len2 = dx * dx + dy * dy;
-    const t = len2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
-    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
-  }
-  return best;
-}
-
 /** The stretches of the drive that run on the Express Lanes the trip is priced for. */
 export function tollStretches(c: CommutePayload): Coord[][] {
   const paths = [...new Set(c.express.segments.map((s) => s.corridorId))].map(
@@ -51,7 +34,7 @@ export function tollStretches(c: CommutePayload): Coord[][] {
   if (!paths.length) return [];
   const runs: Coord[][] = [];
   let run: Coord[] = [];
-  for (const p of c.routeCoords) {
+  for (const p of resample(c.express.routeCoords, 120)) {
     if (paths.some((path) => metersToPath(p, path) < ON_CORRIDOR_M)) {
       run.push(p);
     } else {
@@ -122,9 +105,10 @@ export function tripFeatures(c: CommutePayload, lane: LaneKey, net: Network | nu
       ...(egressCoords.length > 1 ? [line("walk", egressCoords)] : []),
     ];
   }
-  if (c.routeCoords.length < 2) return [];
+  const coords = lane === "express" ? c.express.routeCoords : c.freeLanes.routeCoords;
+  if (coords.length < 2) return [];
   return [
-    line("drive", c.routeCoords),
+    line("drive", coords),
     ...(lane === "express" ? tollStretches(c).map((r) => line("toll", r, "#ffffff")) : []),
   ];
 }

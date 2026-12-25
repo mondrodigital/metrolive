@@ -31,17 +31,20 @@ export default function LaneDetail({ lane, commute }: { lane: LaneKey; commute: 
           <p className="bl-note">
             {express.totalToll === null
               ? "Express Lane prices aren't available right now. Check the roadside sign before you enter."
-              : "There are no Express Lanes on this trip."}
+              : express.note ?? "There are no Express Lanes near this trip."}
           </p>
         ) : (
-          express.segments.map((s, i) => (
-            <Row
-              key={i}
-              label={`${s.corridorName} ${s.direction}`}
-              note={`${s.entryLabel} to ${s.exitLabel}`}
-              value={formatPrice(s.price, s.status)}
-            />
-          ))
+          <>
+            <Row label="Route" note={`${express.distanceMiles} mi`} value={express.via} />
+            {express.segments.map((s, i) => (
+              <Row
+                key={i}
+                label={`${s.corridorName} ${s.direction}`}
+                note={`${s.entryLabel} to ${s.exitLabel}`}
+                value={formatPrice(s.price, s.status)}
+              />
+            ))}
+          </>
         )}
         {express.dollarsPerMinSaved !== null && express.timeSavedMin > 0 && (
           <Row label="Cost per minute saved" value={money(express.dollarsPerMinSaved)} />
@@ -59,13 +62,22 @@ export default function LaneDetail({ lane, commute }: { lane: LaneKey; commute: 
   if (lane === "free") {
     return (
       <div className="bl-lane-detail">
-        <Row label="Distance" value={`${commute.distanceMiles} mi`} />
+        <Row label="Route" note={`${freeLanes.distanceMiles} mi`} value={freeLanes.via || "Fastest roads"} />
+        {freeLanes.tollRoad && (
+          <p className="bl-note">
+            Every quick way there uses {freeLanes.tollRoad}, which charges a toll. Check the
+            roadside sign for the price.
+          </p>
+        )}
         <Row
           label="Traffic"
           value={freeLanes.delayMin > 0 ? `+${freeLanes.delayMin} min` : "Normal"}
         />
         {freeLanes.nearbyIncidents.slice(0, 2).map((i) => (
           <Row key={i.id} label={i.type} note={i.location} value={i.route} />
+        ))}
+        {freeLanes.otherWays.map((w) => (
+          <Row key={w.via} label={`Or take ${w.via}`} value={`${w.etaMin} min`} />
         ))}
         <Row label="Parking, not included" value={metro.driveParkingNote} />
       </div>

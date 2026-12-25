@@ -25,6 +25,8 @@ interface TripViewProps {
   initialForm: PlaceForm | null;
   onSubmitTrip: (from: TripPoint, to: TripPoint) => void;
   onSavePlaces: (next: SavedPlacesStore) => void;
+  /** Copies a link that carries the saved places to another browser. */
+  onCopyPlaces: () => void;
   /** A place to prefill when saving the current destination. */
   prefill?: TripPoint;
   /** Saved a new Home or place: show its route. */
@@ -51,6 +53,7 @@ export default function TripView({
   prefill,
   onSubmitTrip,
   onSavePlaces,
+  onCopyPlaces,
   onSavedPlace,
 }: TripViewProps) {
   const [draftFrom, setDraftFrom] = useState<TripPoint>(from);
@@ -166,6 +169,16 @@ export default function TripView({
           <button type="button" className="bl-btn" onClick={() => setForm("new")}>
             Add a place
           </button>
+          <p className="bl-note">
+            Places stay in this browser, even after you refresh or close it.
+            {(savedPlaces.home || savedPlaces.destinations.length > 0) &&
+              " To use them on another device, copy a link. Anyone with the link can see these addresses."}
+          </p>
+          {(savedPlaces.home || savedPlaces.destinations.length > 0) && (
+            <button type="button" className="bl-action" onClick={onCopyPlaces}>
+              Copy link with my places
+            </button>
+          )}
         </section>
       )}
     </div>

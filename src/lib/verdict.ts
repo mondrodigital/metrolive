@@ -65,7 +65,7 @@ export function buildVerdict(c: CommutePayload): Verdict {
       reason =
         freeLanes.delayMin > 0
           ? `Best option, even with ${freeLanes.delayMin} min of traffic`
-          : "Traffic is moving normally";
+          : "No delays expected";
     }
   }
 
@@ -81,7 +81,7 @@ export function buildVerdict(c: CommutePayload): Verdict {
         cost: priceUnknown ? "No price" : onRoute ? money(toll ?? 0) : "Not on route",
         muted: !onRoute,
       },
-      { key: "free", name: "Free lanes", min: freeLanes.etaMin, cost: "$0", muted: false },
+      { key: "free", name: "Free lanes", min: freeLanes.etaMin, cost: freeLanes.tollRoad ? "Has a toll" : "$0", muted: false },
       {
         key: "metro",
         name: "Metro",

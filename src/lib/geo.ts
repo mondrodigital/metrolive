@@ -171,3 +171,66 @@ export function despikePath(path: [number, number][]): [number, number][] {
   }
   return pts.map((p) => [p[0] / mx, p[1] / my] as [number, number]);
 }
+
+type Coord = [number, number];
+
+/** Meters from a point to a polyline, measured to its segments, so sparse lines work too. */
+export function metersToPath(p: Coord, path: Coord[]): number {
+  const kx = 111_320 * Math.cos((p[1] * Math.PI) / 180);
+  const ky = 110_540;
+  let best = Infinity;
+  for (let i = 1; i < path.length; i++) {
+    const ax = (path[i - 1][0] - p[0]) * kx;
+    const ay = (path[i - 1][1] - p[1]) * ky;
+    const dx = (path[i][0] - path[i - 1][0]) * kx;
+    const dy = (path[i][1] - path[i - 1][1]) * ky;
+    const len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return best;
+}
+
+/** Points every `step` meters along a path, both ends included. */
+export function resample(path: Coord[], step: number): Coord[] {
+  const out: Coord[] = [path[0]];
+  let need = step;
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1];
+    const b = path[i];
+    const len = haversine(a, b);
+    let at = need;
+    while (at < len) {
+      const t = at / len;
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      at += step;
+    }
+    need = at - len;
+  }
+  out.push(path[path.length - 1]);
+  return out;
+}
+
+/** Drops points that sit within `tolerance` meters of the simplified line. */
+export function simplify(path: Coord[], tolerance: number): Coord[] {
+  const keep = new Uint8Array(path.length);
+  keep[0] = keep[path.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, path.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop()!;
+    let far = -1;
+    let max = tolerance;
+    for (let i = a + 1; i < b; i++) {
+      const d = metersToPath(path[i], [path[a], path[b]]);
+      if (d > max) {
+        max = d;
+        far = i;
+      }
+    }
+    if (far > 0) {
+      keep[far] = 1;
+      stack.push([a, far], [far, b]);
+    }
+  }
+  return path.filter((_, i) => keep[i]);
+}

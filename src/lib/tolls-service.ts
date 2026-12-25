@@ -2,6 +2,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import {
   CORRIDOR_GEOMETRY,
   GANTRIES_66_OUT,
+  price66Out,
   INTERCHANGES_66_IN,
   OD_395_PAIRS,
   OD_495_PAIRS,
@@ -1039,16 +1040,21 @@ async function fetchI66Outside(): Promise<{
     ok = false;
   }
 
+  // Each gantry charges its own rate, so a trip costs the sum of the ones it passes
+  const END_LON = { E: -77.2245, W: -77.614 };
+  const tripPrice = (entryId: number, exitLon: number) => (ok ? price66Out(entryId, exitLon, byGantry) : null);
+
   const buildDir = (dir: "E" | "W"): CorridorDirectionData => {
-    const gantries = GANTRIES_66_OUT.filter((g) => g.dir === dir);
+    // 425 is the last westbound gantry, not a place to get on
+    const gantries = GANTRIES_66_OUT.filter((g) => g.dir === dir && g.id !== 425);
     const segments: TollSegment[] = gantries.map((g) => {
-      const hit = byGantry[g.id];
+      const price = tripPrice(g.id, END_LON[dir]);
       return {
         id: `66out-${g.id}`,
         entryLabel: g.shortLabel,
         exitLabel: dir === "E" ? "I-495" : "Gainesville",
-        price: ok && hit ? hit.rate : null,
-        status: !ok ? "unavailable" : hit ? "tolling" : "unavailable",
+        price,
+        status: price === null ? "unavailable" : "tolling",
         entryLat: g.lat,
         entryLng: g.lon,
         exitLat: dir === "E" ? 38.8855 : 38.7955,
@@ -1056,7 +1062,7 @@ async function fetchI66Outside(): Promise<{
       };
     });
     const valid = segments.map((s) => s.price).filter((p): p is number => p !== null);
-    const headline = dir === "E" ? byGantry[401]?.rate ?? null : byGantry[417]?.rate ?? null;
+    const headline = tripPrice(dir === "E" ? 401 : 417, END_LON[dir]);
     return {
       code: dir === "E" ? "EB" : "WB",
       label: dir === "E" ? "Eastbound (Gainesville → I-495)" : "Westbound (I-495 → Gainesville)",
@@ -1080,7 +1086,7 @@ async function fetchI66Outside(): Promise<{
       corridorTag: "66 Out EB",
       directionGroup: "eb-nb",
       label: "US-50 / Fairfax → 495",
-      price: byGantry[410]?.rate ?? eb.minPrice,
+      price: tripPrice(410, END_LON.E) ?? eb.minPrice,
       status: eb.status,
       lon: -77.355,
       lat: 38.867,
@@ -1091,7 +1097,7 @@ async function fetchI66Outside(): Promise<{
       corridorTag: "66 Out EB",
       directionGroup: "eb-nb",
       label: "Gainesville → 495",
-      price: byGantry[401]?.rate ?? eb.headlinePrice,
+      price: eb.headlinePrice,
       status: eb.status,
       lon: -77.52,
       lat: 38.812,
@@ -1102,7 +1108,7 @@ async function fetchI66Outside(): Promise<{
       corridorTag: "66 Out WB",
       directionGroup: "wb-sb",
       label: "I-495 → Fairfax",
-      price: byGantry[418]?.rate ?? wb.minPrice,
+      price: tripPrice(417, -77.36) ?? wb.minPrice,
       status: wb.status,
       lon: -77.31,
       lat: 38.867,
@@ -1113,7 +1119,7 @@ async function fetchI66Outside(): Promise<{
       corridorTag: "66 Out WB",
       directionGroup: "wb-sb",
       label: "I-495 → Gainesville",
-      price: byGantry[417]?.rate ?? wb.headlinePrice,
+      price: wb.headlinePrice,
       status: wb.status,
       lon: -77.52,
       lat: 38.812,
