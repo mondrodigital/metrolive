@@ -154,7 +154,7 @@ function closest<T>(items: T[], distance: (t: T) => number): T {
   return items.reduce((a, b) => (distance(b) < distance(a) ? b : a));
 }
 
-function priceRun(run: Run, raw: Raw): MatchedCorridorToll | null {
+function priceRun(run: Run, path: DrivePath, raw: Raw): MatchedCorridorToll | null {
   const { corridor: c, dir, entry, exit } = run;
   const base = { corridorId: c.id, corridorName: c.name, direction: dir };
 
@@ -212,11 +212,18 @@ function priceRun(run: Run, raw: Raw): MatchedCorridorToll | null {
     };
   }
 
+  // A ramp the drive never passes is a poor match even when it is the closest one
+  const offPath = new Map<string, number>();
+  const ramp = (at: Coord, target: Coord) => {
+    const key = at.join();
+    if (!offPath.has(key)) offPath.set(key, metersToPath(at, path.coords) > 800 ? 3500 : 0);
+    return haversine(at, target) + offPath.get(key)!;
+  };
   const miss = (p: Od495Pair) =>
-    haversine(entry, [p.entryLng, p.entryLat]) + haversine(exit, [p.exitLng, p.exitLat]);
+    ramp([p.entryLng, p.entryLat], entry) + ramp([p.exitLng, p.exitLat], exit);
   const pair = closest(OD_PAIRS[c.id]!.filter((p) => p.dir === dir[0]), miss);
   // The drive uses this road, but not between places where the Express Lanes let you on and off
-  if (miss(pair) > 6000) return null;
+  if (miss(pair) > 8000) return null;
   const hit = raw.i495ByOd[pair.ods[0]];
   const closed = hit?.status === "closed" || !directionOpen(c, dir, raw);
   return {
@@ -248,7 +255,7 @@ function evaluate(path: DrivePath, raw: Raw, incidents: TrafficIncident[], peak:
   const points = resample(path.coords, STEP_M);
   const priced = CORRIDORS.flatMap((c) => {
     const run = findRun(path, points, c);
-    const segment = run && priceRun(run, raw);
+    const segment = run && priceRun(run, path, raw);
     return run && segment ? [{ run, segment }] : [];
   });
   const open = priced.filter((p) => p.segment.status === "tolling" || p.segment.status === "unavailable");
