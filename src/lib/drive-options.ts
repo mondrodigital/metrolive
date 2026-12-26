@@ -94,6 +94,8 @@ const CORRIDORS: Corridor[] = [
 ];
 
 const MIN_RUN_M = 2200;
+/** The shortest stretch of Express Lanes worth offering. */
+const MIN_PORTION_M = 2000;
 const STEP_M = 150;
 const MILE = 1609.344;
 
@@ -180,6 +182,10 @@ function priceRun(run: Run, path: DrivePath, raw: Raw): MatchedCorridorToll | nu
       EXITS_66_OUT.filter((e) => e.dir === dir),
       (e) => Math.abs(e.lon - exit[0])
     );
+    // The drive leaves I-66 before the Express Lanes have an exit for it
+    const on = near(c, [gate.lon, gate.lat]).dist;
+    const off = near(c, closest(c.line, (p) => Math.abs(p[0] - out.lon))).dist;
+    if ((off - on) * (dir === "EB" ? 1 : -1) < MIN_PORTION_M) return null;
     const price = price66Out(gate.id, out.lon, raw.i66OutByGantry);
     return {
       ...base,
@@ -284,7 +290,6 @@ const SLIP_OFF_66_OUT = [
   { dir: "WB", lon: -77.441, label: "Rt 28" },
   { dir: "WB", lon: -77.515, label: "Sudley Rd" },
 ];
-const MIN_PORTION_M = 2000;
 
 /** A ramp that joins the regular lanes, not a cross street: "I-95 Near Dale Boulevard". */
 const isSlip = (label: string) => /^I-\d+.* Near /.test(label);
