@@ -39,7 +39,7 @@ const cache = new Map<string, { at: number; options: ParkingOption[] }>();
 const CLOSED_TO_PUBLIC = /^(private|no|permit|residents|employees|delivery|military|students|staff)$/;
 const GARAGE = /^(multi-storey|underground|garage)$/;
 
-async function ask(lat: number, lon: number): Promise<Element[] | null> {
+async function ask(lat: number, lon: number, tried: string[]): Promise<Element[] | null> {
   const near = `(around:${RADIUS_M},${lat},${lon})`;
   const query = `[out:json][timeout:8];(nwr${near}[amenity=parking];node${near}[amenity=parking_entrance];);out center tags 250;`;
   for (const url of SERVERS) {
@@ -54,14 +54,47 @@ async function ask(lat: number, lon: number): Promise<Element[] | null> {
         cache: "no-store",
       });
       if (r.ok) return ((await r.json()) as { elements?: Element[] }).elements ?? [];
-      console.warn("parking list", url, r.status);
+      tried.push(`${new URL(url).host} ${r.status}`);
     } catch (e) {
-      console.warn("parking list", url, e);
+      tried.push(`${new URL(url).host} ${e instanceof Error ? e.name : "failed"}`);
     } finally {
       clearTimeout(timer);
     }
   }
-  return null;
+  return askPhoton(lat, lon, tried);
+}
+
+/** A simpler list, with names and addresses but no fees or space counts. */
+async function askPhoton(lat: number, lon: number, tried: string[]): Promise<Element[] | null> {
+  try {
+    const r = await fetch(
+      `https://photon.komoot.io/reverse?lat=${lat}&lon=${lon}&radius=0.8&limit=50&osm_tag=amenity:parking`,
+      { headers: { "User-Agent": "Bestlane/1.0" }, signal: AbortSignal.timeout(5000), cache: "no-store" }
+    );
+    tried.push(`photon ${r.status}`);
+    if (!r.ok) return null;
+    const { features = [] } = (await r.json()) as {
+      features?: Array<{
+        geometry: { coordinates: [number, number] };
+        properties: { osm_id: number; name?: string; street?: string; housenumber?: string };
+      }>;
+    };
+    return features.map(({ geometry, properties: p }) => ({
+      type: "photon",
+      id: p.osm_id,
+      lon: geometry.coordinates[0],
+      lat: geometry.coordinates[1],
+      tags: {
+        access: "yes",
+        ...(p.name && { name: p.name }),
+        ...(p.street && { "addr:street": p.street }),
+        ...(p.housenumber && { "addr:housenumber": p.housenumber }),
+      },
+    }));
+  } catch (e) {
+    tried.push(`photon ${e instanceof Error ? e.name : "failed"}`);
+    return null;
+  }
 }
 
 function toOption(e: Element, dest: [number, number]): (ParkingOption & { named: boolean }) | null {
@@ -104,7 +137,9 @@ export async function GET(req: Request) {
   if (hit && Date.now() - hit.at < CACHE_MS) {
     return NextResponse.json({ options: hit.options, available: true } satisfies ParkingPayload);
   }
-  const elements = await ask(lat, lon);
+  const tried: string[] = [];
+  const elements = await ask(lat, lon, tried);
+  if (tried.length) console.warn("parking list", tried.join(", "));
   if (!elements) return NextResponse.json({ options: [], available: false } satisfies ParkingPayload);
 
   const found = elements.flatMap((e) => toOption(e, [lon, lat]) ?? []);
@@ -126,5 +161,5 @@ export async function GET(req: Request) {
     }));
   if (cache.size > 300) cache.delete(cache.keys().next().value!);
   cache.set(key, { at: Date.now(), options });
-  return NextResponse.json({ options, available: true } satisfies ParkingPayload);
+  return NextResponse.json({ options, available: true, ...(q.has("why") && { tried }) }, { headers: { "x-parking-source": tried.join(", ") || "primary" } });
 }
