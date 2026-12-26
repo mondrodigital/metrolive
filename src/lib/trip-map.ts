@@ -74,7 +74,7 @@ function railLegs(c: CommutePayload, net: Network): TripFeature[] {
 }
 
 /** Everything the map draws for a trip: the one way to drive being looked at, or Metro when `way` is null. */
-export function tripFeatures(c: CommutePayload, way: DriveWay | null, net: Network | null): TripFeature[] {
+export function tripFeatures(c: CommutePayload, way: DriveWay | null, net: Network | null, parking: { lat: number; lon: number } | null = null): TripFeature[] {
   if (!way) {
     const { accessCoords, egressCoords, accessMode } = c.metro;
     return [
@@ -83,5 +83,6 @@ export function tripFeatures(c: CommutePayload, way: DriveWay | null, net: Netwo
       ...(egressCoords.length > 1 ? [line("walk", egressCoords)] : []),
     ];
   }
-  return [line("drive", way.routeCoords), ...way.tollCoords.map((r) => line("toll", r, "#ffffff"))];
+  const walk = parking ? [line("walk", [[parking.lon, parking.lat], [c.to.lon, c.to.lat]])] : [];
+  return [...walk, line("drive", way.routeCoords), ...way.tollCoords.map((r) => line("toll", r, "#ffffff"))];
 }

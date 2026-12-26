@@ -1,5 +1,6 @@
 "use client";
 
+import type { ParkingOption } from "@/app/api/parking/route";
 import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { Map as MapLibreMap, MercatorCoordinate } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -28,7 +29,7 @@ import { PRESET_PLACES, type CorridorId } from "@/lib/toll-corridors";
 import type { TrafficCamera, TrafficIncident, TrafficPayload } from "@/lib/traffic-service";
 import type { CommutePayload } from "@/app/api/commute/route";
 import { CITY } from "@/lib/city";
-import { mergePlaces, placesLink, readPlacesLink } from "@/lib/places-link";
+import { mergePlaces, placesLink, readPlacesLink, shareAcrossTestLinks, withOtherTestLinks } from "@/lib/places-link";
 import {
   loadUsedRoutes,
   rankRoutes,
@@ -312,6 +313,7 @@ export default function MetroApp() {
   const commuteReqRef = useRef(0);
   const [tripOpen, setTripOpen] = useState(false);
   const [choice, setChoice] = useState<Choice>("metro");
+  const [parking, setParking] = useState<ParkingOption | null>(null);
   const choiceRef = useRef<Choice>("metro");
   const way = useMemo(() => (commuteData ? chosenWay(commuteData, choice) : null), [commuteData, choice]);
   const lane = laneOf(way);
@@ -750,6 +752,7 @@ export default function MetroApp() {
 
   function startTrip(from: TripPoint, to: TripPoint) {
     const next = { from, to };
+    setParking(null);
     tripRef.current = next;
     setTrip(next);
     // Show the last answer for this route right away, then update it
@@ -839,12 +842,12 @@ export default function MetroApp() {
 
   // Load saved places and used routes. A shared link opens its route straight away.
   useEffect(() => {
-    let mine = { saved: loadSavedPlaces(), used: loadUsedRoutes() };
+    let mine = withOtherTestLinks({ saved: loadSavedPlaces(), used: loadUsedRoutes() });
     const link = readPlacesLink(window.location.hash);
+    if (link) mine = mergePlaces(mine, link);
+    saveSavedPlaces(mine.saved);
+    saveUsedRoutes(mine.used);
     if (link) {
-      mine = mergePlaces(mine, link);
-      saveSavedPlaces(mine.saved);
-      saveUsedRoutes(mine.used);
       // Take the addresses out of the address bar so they aren't shared by accident
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
       showToast("Your places are saved in this browser");
@@ -858,6 +861,10 @@ export default function MetroApp() {
     if (from && to) startTrip({ label: from }, { label: to });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (routesLoaded) shareAcrossTestLinks({ saved: savedPlaces, used: usedRoutes });
+  }, [routesLoaded, savedPlaces, usedRoutes]);
 
   const ranked = useMemo(() => rankRoutes(savedPlaces, usedRoutes), [savedPlaces, usedRoutes]);
   const ownRoutes = ranked.length > 0;
@@ -1079,7 +1086,7 @@ export default function MetroApp() {
     if (routeSrc) {
       routeSrc.setData({
         type: "FeatureCollection",
-        features: commuteData ? tripFeatures(commuteData, way, networkRef.current) : [],
+        features: commuteData ? tripFeatures(commuteData, way, networkRef.current, parking) : [],
       });
     }
 
@@ -1105,12 +1112,20 @@ export default function MetroApp() {
                     properties: { color: "#ffffff", stroke: "#10151d" },
                     geometry: { type: "Point" as const, coordinates: [st.lon, st.lat] },
                   }))
+                : parking
+                ? [
+                    {
+                      type: "Feature" as const,
+                      properties: { color: "#ffffff", stroke: ROUTE_BLUE },
+                      geometry: { type: "Point" as const, coordinates: [parking.lon, parking.lat] },
+                    },
+                  ]
                 : []),
             ]
           : [],
       });
     }
-  }, [ready, mapLayer, tollsData, commuteData, dirGroup, way, lane]);
+  }, [ready, mapLayer, tollsData, commuteData, dirGroup, way, lane, parking]);
 
   useEffect(() => {
     let cancelled = false;
@@ -3030,6 +3045,11 @@ export default function MetroApp() {
               loading={commuteLoading}
               failed={commuteError !== null}
               choice={choice}
+              parking={parking}
+              onParking={(o) => {
+                setParking(o);
+                showRoads();
+              }}
               onBack={() => openTab("routes")}
               onChoose={(c) => {
                 showRoads();
@@ -3077,7 +3097,9 @@ export default function MetroApp() {
                 );
               }}
               onSavedPlace={(next) => {
+                const homeChanged = next.home?.label !== savedPlaces.home?.label;
                 handleUpdateSavedPlaces(next);
+                showToast(homeChanged ? "Home saved" : "Place saved");
                 setPlaceForm(null);
                 setPlacePrefill(undefined);
                 setSheet("glance");

@@ -8,11 +8,14 @@ interface Bundle {
   used: UsedRoute[];
 }
 
+function pack(bundle: Bundle): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(bundle));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
 /** A link that carries saved places and routes to another browser. They sit after the #, so they never reach the server. */
 export function placesLink(saved: SavedPlacesStore, used: UsedRoute[]): string {
-  const bytes = new TextEncoder().encode(JSON.stringify({ saved, used }));
-  const b64 = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  return `${window.location.origin}/${KEY}${b64}`;
+  return `${window.location.origin}/${KEY}${pack({ saved, used })}`;
 }
 
 const isSpot = (p: unknown) => {
@@ -62,4 +65,46 @@ export function mergePlaces(here: Bundle, link: Bundle): Bundle {
     },
     used: [...here.used, ...link.used.filter((r) => !routes.has(routeId(r.from, r.to)))],
   };
+}
+
+const COOKIE = "bl_places";
+const JOINED = "metro-live:places-shared-v1";
+
+/**
+ * Every test link has its own address, and browsers keep storage apart by address. They all share
+ * a parent address though, so a cookie there keeps places when a new test link comes out.
+ * Returns null on the real site, where normal storage is enough.
+ */
+function testParent(): string | null {
+  const m = window.location.hostname.match(/([a-z0-9-]+\.workers\.dev)$/);
+  return m ? m[1] : null;
+}
+
+export function shareAcrossTestLinks(bundle: Bundle): void {
+  const parent = testParent();
+  if (!parent) return;
+  const used = [...bundle.used].sort((a, b) => b.uses - a.uses);
+  // Browsers drop cookies over about 4,000 characters, so leave out the least used routes first
+  for (const keep of [8, 4, 0]) {
+    const value = pack({ saved: bundle.saved, used: used.slice(0, keep) });
+    if (value.length > 3800) continue;
+    document.cookie = `${COOKIE}=${value}; domain=${parent}; path=/; max-age=31536000; secure; samesite=lax`;
+    break;
+  }
+}
+
+/** The places to start with here, including any saved on another test link. */
+export function withOtherTestLinks(here: Bundle): Bundle {
+  if (!testParent()) return here;
+  const value = document.cookie.match(new RegExp(`(?:^|; )${COOKIE}=([^;]+)`))?.[1];
+  const shared = value ? readPlacesLink(KEY + value) : null;
+  let next = here;
+  if (shared) {
+    // After the first visit the shared copy leads, so a place removed on one link stays removed on all
+    const joined = window.localStorage.getItem(JOINED);
+    next = joined ? { saved: shared.saved, used: mergePlaces(here, shared).used } : mergePlaces(here, shared);
+  }
+  window.localStorage.setItem(JOINED, "1");
+  shareAcrossTestLinks(next);
+  return next;
 }

@@ -116,34 +116,29 @@ export function saveSavedPlaces(store: SavedPlacesStore): void {
   }
 }
 
+/**
+ * Opens directions from where the person is now: Apple Maps on Apple devices, Google Maps elsewhere.
+ * `stops` are points on a chosen route that keep the maps app on it.
+ */
 export function getMapsGoUrl(
-  dest: { lat: number; lon: number; label?: string },
-  mode: "drive" | "transit"
+  dest: { lat: number; lon: number },
+  mode: "drive" | "transit",
+  stops: Array<[number, number]> = []
 ): string {
-  const isApple =
-    typeof navigator !== "undefined" &&
-    /iPhone|iPad|iPod|Macintosh/i.test(navigator.userAgent || "");
+  const at = (lat: number, lon: number) => `${lat.toFixed(5)},${lon.toFixed(5)}`;
+  const isApple = typeof navigator !== "undefined" && /iPhone|iPad|iPod|Macintosh/i.test(navigator.userAgent || "");
+  const via = stops.map(([lon, lat]) => at(lat, lon));
   if (isApple) {
-    return `https://maps.apple.com/?daddr=${dest.lat.toFixed(6)},${dest.lon.toFixed(6)}&dirflg=${
-      mode === "transit" ? "r" : "d"
+    const waypoints = via.map((v) => `&waypoint=${v}`).join("");
+    return `https://maps.apple.com/directions?destination=${at(dest.lat, dest.lon)}${waypoints}&mode=${
+      mode === "transit" ? "transit" : "driving"
     }`;
   }
-  return `https://www.google.com/maps/dir/?api=1&destination=${dest.lat.toFixed(6)},${dest.lon.toFixed(
-    6
-  )}&travelmode=${mode === "transit" ? "transit" : "driving"}`;
-}
-
-/** Directions that follow a chosen path by passing through a few points on it. */
-export function getWayUrl(dest: { lat: number; lon: number }, stops: Array<[number, number]>): string {
-  if (!stops.length) return getMapsGoUrl(dest, "drive");
-  const at = (lat: number, lon: number) => `${lat.toFixed(5)},${lon.toFixed(5)}`;
-  const params = new URLSearchParams({
-    api: "1",
-    destination: at(dest.lat, dest.lon),
-    waypoints: stops.map(([lon, lat]) => at(lat, lon)).join("|"),
-    travelmode: "driving",
-  });
-  return `https://www.google.com/maps/dir/?${params}`;
+  return (
+    `https://www.google.com/maps/dir/?api=1&destination=${at(dest.lat, dest.lon)}` +
+    (via.length ? `&waypoints=${via.join("%7C")}` : "") +
+    `&travelmode=${mode === "transit" ? "transit" : "driving"}`
+  );
 }
 
 export function getTollStatusBadge(

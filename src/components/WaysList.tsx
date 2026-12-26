@@ -24,7 +24,8 @@ export default function WaysList({ commute, best, chosen, onChoose }: WaysListPr
       min: w.etaMin,
       title: w.via,
       note: w.note,
-      cost: w.toll === null ? "Has a toll" : money(w.toll),
+      cost: w.toll === null ? "Has a toll" : w.toll === 0 ? "Free" : money(w.toll),
+      saves: w.toll ? commute.freeLanes.etaMin - w.etaMin : 0,
       detail: <WayDetail way={w} commute={commute} />,
     })),
     {
@@ -35,6 +36,7 @@ export default function WaysList({ commute, best, chosen, onChoose }: WaysListPr
         ? `${metro.originStation.name} to ${metro.destStation.name}`
         : "Not practical for this trip",
       cost: money(metro.totalCost),
+      saves: 0,
       detail: <MetroTrip commute={commute} />,
     },
   ];
@@ -65,7 +67,8 @@ export default function WaysList({ commute, best, chosen, onChoose }: WaysListPr
               </span>
               <span className="bl-way-cost">
                 {r.cost}
-                {tag && <small>{tag}</small>}
+                {tag && <small className="is-tag">{tag}</small>}
+                {r.saves > 0 && <small>saves {r.saves} min</small>}
               </span>
             </button>
             {open && r.detail}
@@ -80,6 +83,16 @@ export default function WaysList({ commute, best, chosen, onChoose }: WaysListPr
       <p className="bl-note">
         Tolls are live. Drive times are estimates, so treat a minute or two as a tie.
       </p>
+      <details className="bl-how">
+        <summary>How tolls work here</summary>
+        <ul>
+          <li>Express Lanes are extra lanes next to the regular ones. The regular lanes stay free.</li>
+          <li>The price rises and falls with traffic. You pay what the sign says when you get on.</li>
+          <li>You can pay for just part of the trip, so a short stretch costs less.</li>
+          <li>I-66 inside the Beltway is different: at rush hour, every lane is tolled in the busy direction.</li>
+          <li>You need an E-ZPass. With 3 or more people and an E-ZPass Flex set to HOV, it&apos;s free.</li>
+        </ul>
+      </details>
     </section>
   );
 }

@@ -19,35 +19,37 @@ function Row({ label, note, value }: { label: React.ReactNode; note?: string; va
   );
 }
 
-/** What one way to drive costs, and what it saves next to the best free way. */
+/** The deal in one sentence: what it costs and what that buys. */
+function theDeal(toll: number | null, saved: number): string {
+  if (toll === null) return "The price isn't available right now. Check the sign before you get on.";
+  if (saved <= 0) return `Paying ${money(toll)} doesn't save time on this trip right now.`;
+  const each = saved > 1 ? `, or ${money(toll / saved)} a minute` : "";
+  return `Pay ${money(toll)} to get there about ${saved} min sooner${each}.`;
+}
+
+/** One way to drive: what you pay, where you get on and off, and what you get for it. */
 export function WayDetail({ way, commute }: { way: DriveWay; commute: CommutePayload }) {
-  const { freeLanes, metro } = commute;
-  const saved = freeLanes.etaMin - way.etaMin;
-  const paid = way.segments.length > 0;
+  const saved = commute.freeLanes.etaMin - way.etaMin;
+  const paid = way.segments.filter((s) => s.status !== "free-off-peak");
   return (
     <div className="bl-lane-detail">
-      {way.segments.map((s, i) => (
+      {paid.length > 0 && <p className="bl-deal">{theDeal(way.toll, saved)}</p>}
+      {paid.map((s, i) => (
         <Row
           key={i}
-          label={`${s.corridorName} ${s.direction}`}
-          note={`${s.entryLabel} to ${s.exitLabel}`}
+          label={s.corridorId === "i66-inside" ? "I-66 inside the Beltway" : `${s.corridorName.split(" ")[0]} Express Lanes`}
+          note={
+            s.corridorId === "i66-inside"
+              ? `Every lane is tolled at rush hour. Off at ${s.exitLabel}`
+              : `On at ${s.entryLabel}, off at ${s.exitLabel}`
+          }
           value={formatPrice(s.price, s.status)}
         />
       ))}
-      {paid && (
-        <Row
-          label="Next to the best free way"
-          note={
-            saved > 0 && way.toll !== null && way.toll > 0
-              ? `${money(way.toll / saved)} for each minute saved`
-              : undefined
-          }
-          value={saved > 0 ? `Saves ${saved} min` : saved < 0 ? `${-saved} min slower` : "Same time"}
-        />
-      )}
+      {paid.length > 1 && way.toll !== null && <Row label="Total toll" value={money(way.toll)} />}
       {way.tollRoad && (
         <p className="bl-note">
-          The {way.tollRoad} charges a toll. Check the roadside sign for the price.
+          The {way.tollRoad} charges a toll that isn't included. Check the roadside sign for the price.
         </p>
       )}
       <Row
@@ -58,7 +60,6 @@ export function WayDetail({ way, commute }: { way: DriveWay; commute: CommutePay
       {way.incidents.slice(0, 2).map((i) => (
         <Row key={i.id} label={i.type} note={i.location} value={i.route} />
       ))}
-      <Row label="Parking, not included" value={metro.driveParkingNote} />
     </div>
   );
 }

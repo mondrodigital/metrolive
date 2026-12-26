@@ -1,8 +1,10 @@
 "use client";
 
 import type { CommutePayload } from "@/app/api/commute/route";
-import { getMapsGoUrl, getWayUrl } from "@/lib/saved-places";
+import type { ParkingOption } from "@/app/api/parking/route";
+import { getMapsGoUrl } from "@/lib/saved-places";
 import { buildVerdict, choiceFor, chosenWay, laneOf, type Choice } from "@/lib/verdict";
+import ParkingPicker from "./ParkingPicker";
 import WaysList from "./WaysList";
 import { Chevron, EditIcon, SwapIcon } from "./icons";
 
@@ -15,6 +17,9 @@ interface RouteViewProps {
   /** The option being shown on the map and broken down below. */
   choice: Choice;
   onChoose: (choice: Choice) => void;
+  /** The garage directions should go to. Null means the destination itself. */
+  parking: ParkingOption | null;
+  onParking: (option: ParkingOption | null) => void;
   onBack: () => void;
   onEdit: () => void;
   onSwap: () => void;
@@ -60,10 +65,10 @@ export default function RouteView(p: RouteViewProps) {
             </div>
             <a
               className="bl-go"
-              href={way ? getWayUrl(p.commute.to, way.stops) : getMapsGoUrl(p.commute.to, "transit")}
+              href={way ? getMapsGoUrl(p.parking ?? p.commute.to, "drive", way.stops) : getMapsGoUrl(p.commute.to, "transit")}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Start directions in your maps app"
+              aria-label={way && p.parking ? `Start directions to ${p.parking.name}` : "Start directions in your maps app"}
             >
               Go
             </a>
@@ -98,6 +103,16 @@ export default function RouteView(p: RouteViewProps) {
             ))}
           </div>
           {p.commute.express.note && <p className="bl-note">{p.commute.express.note}</p>}
+          {way && (
+            <ParkingPicker
+              key={`${p.commute.to.lat},${p.commute.to.lon}`}
+              dest={p.commute.to}
+              destName={p.to}
+              driveMin={way.etaMin}
+              chosen={p.parking}
+              onChoose={p.onParking}
+            />
+          )}
           <WaysList
             key={`${p.from}>${p.to}`}
             commute={p.commute}

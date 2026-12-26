@@ -541,9 +541,12 @@ div.bl-lane {
   font-weight: 700;
   text-align: right;
 }
-.bl-way-cost small {
+.bl-way-cost small.is-tag {
   color: var(--sign-green-hi);
   font-weight: 600;
+}
+.bl-way-cost {
+  max-width: 104px;
 }
 .bl-way .bl-lane-detail {
   margin: 0 0 12px;
@@ -556,6 +559,107 @@ div.bl-lane {
 }
 .bl-ways > .bl-note {
   margin-top: 10px;
+}
+
+.bl-deal {
+  margin: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--panel-line);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.bl-how {
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+.bl-how summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.bl-how summary::-webkit-details-marker {
+  display: none;
+}
+.bl-how ul {
+  margin: 0;
+  padding: 0 0 8px 18px;
+  display: grid;
+  gap: 6px;
+}
+
+.bl-parking {
+  margin-top: 12px;
+  border-radius: 12px;
+  background: var(--panel-raised);
+}
+.bl-parking-head,
+.bl-parking-row {
+  width: 100%;
+  min-height: 56px;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+}
+.bl-parking .bl-way-name {
+  flex: 1;
+  min-width: 0;
+}
+.bl-parking-p {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  padding-top: 2px;
+  border-radius: 7px;
+  background: #1f6fff;
+  color: #fff;
+  font-weight: 800;
+}
+.bl-parking-chev {
+  flex: none;
+  color: var(--text-2);
+}
+.bl-parking-chev.is-open {
+  transform: rotate(180deg);
+}
+.bl-parking-list {
+  padding: 0 12px 10px;
+}
+.bl-parking-row {
+  padding: 9px 0;
+  border-top: 1px solid var(--panel-line);
+}
+.bl-parking-do {
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.bl-parking-row[aria-pressed="true"] .bl-parking-do {
+  color: var(--sign-green-hi);
+  text-decoration: none;
+}
+.bl-parking-list .bl-actions {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--panel-line);
 }
 
 .bl-lane-detail {

@@ -456,7 +456,7 @@ function evaluate(path: DrivePath, isDefault: boolean, raw: Raw, incidents: Traf
         ? path.unpricedToll
           ? `Uses the ${path.unpricedToll}`
           : plain
-        : `Express, ${paid.map((p) => `${p.segment.entryLabel} to ${p.segment.exitLabel}`).join(" and ")}`,
+        : `Express Lanes, ${paid.map((p) => `${p.segment.entryLabel} to ${p.segment.exitLabel}`).join(" and ")}`,
       etaMin: path.minutes + delayMin,
       toll,
       miles: Number(path.miles.toFixed(1)),
