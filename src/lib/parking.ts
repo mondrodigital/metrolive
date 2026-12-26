@@ -18,7 +18,7 @@ export interface ParkingPayload {
   available: boolean;
 }
 
-interface Element {
+export interface ParkingElement {
   type: string;
   id: number;
   lat?: number;
@@ -41,7 +41,7 @@ export async function findParking(lat: number, lon: number, tried: string[] = []
   const dLon = RADIUS_M / (111_320 * Math.cos((lat * Math.PI) / 180));
   const box = `(${[lat - dLat, lon - dLon, lat + dLat, lon + dLon].map((n) => n.toFixed(5)).join(",")})`;
   const query = `[out:json][timeout:6];(nwr${box}[amenity=parking];node${box}[amenity=parking_entrance];);out center tags 400;`;
-  const ask = async (url: string): Promise<Element[]> => {
+  const ask = async (url: string): Promise<ParkingElement[]> => {
     try {
       const r = await fetch(url, {
         method: "POST",
@@ -52,14 +52,14 @@ export async function findParking(lat: number, lon: number, tried: string[] = []
         cache: "no-store",
       });
       if (!r.ok) throw new Error(String(r.status));
-      return ((await r.json()) as { elements?: Element[] }).elements ?? [];
+      return ((await r.json()) as { elements?: ParkingElement[] }).elements ?? [];
     } catch (e) {
       tried.push(`${new URL(url).host} ${e instanceof Error ? `${e.name} ${e.message}` : "failed"}`);
       throw e;
     }
   };
   // Either server has the same list, and each one is busy at times
-  const askAgain = async (url: string): Promise<Element[]> => {
+  const askAgain = async (url: string): Promise<ParkingElement[]> => {
     for (let n = 1; ; n++) {
       try {
         return await ask(url);
@@ -79,7 +79,7 @@ function compass(from: [number, number], to: [number, number]): string {
   return names[Math.round(bearing(from, to) / 45) % 8];
 }
 
-function toOption(e: Element, dest: [number, number]): (ParkingOption & { named: boolean }) | null {
+function toOption(e: ParkingElement, dest: [number, number]): (ParkingOption & { named: boolean }) | null {
   const t = e.tags ?? {};
   const lat = e.lat ?? e.center?.lat;
   const lon = e.lon ?? e.center?.lon;
@@ -108,7 +108,8 @@ function toOption(e: Element, dest: [number, number]): (ParkingOption & { named:
   };
 }
 
-function nearest(elements: Element[], dest: [number, number]): ParkingOption[] {
+/** Garages and lots within walking distance of a point, closest first. */
+export function nearest(elements: ParkingElement[], dest: [number, number]): ParkingOption[] {
   const found = elements.flatMap((e) => toOption(e, dest) ?? []);
   // A garage and its entrances are listed separately: keep the one with a name
   found.sort((a, b) => Number(b.named) - Number(a.named) || a.walkMin - b.walkMin);

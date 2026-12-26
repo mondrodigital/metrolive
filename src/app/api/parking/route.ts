@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { findParking, type ParkingOption, type ParkingPayload } from "@/lib/parking";
+import bundled from "@/data/garages.json";
+import { findParking, nearest, type ParkingElement, type ParkingOption, type ParkingPayload } from "@/lib/parking";
 
 export const dynamic = "force-dynamic";
 
@@ -20,6 +21,11 @@ export async function GET(req: Request) {
   const key = `${lat.toFixed(3)},${lon.toFixed(3)}`;
   const reply = (options: ParkingOption[]) =>
     NextResponse.json({ options, available: true } satisfies ParkingPayload);
+  // The list saved when the app was built covers the DC area. Elsewhere, or without it, look it up.
+  const garages = bundled as ParkingElement[];
+  const inArea = lat > 38.61 && lat < 39.14 && lon > -77.64 && lon < -76.76;
+  if (garages.length && inArea) return reply(nearest(garages, [lon, lat]));
+
   const cacheUrl = `https://bestlane.internal/parking/v1/${key}`;
   const known =
     memory.get(key) ??
