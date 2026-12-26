@@ -3,8 +3,12 @@ import { findParking, type ParkingOption, type ParkingPayload } from "@/lib/park
 
 export const dynamic = "force-dynamic";
 
-const CACHE_MS = 24 * 3_600_000;
-const cache = new Map<string, { at: number; options: ParkingOption[] }>();
+/** Garages rarely move, so a good answer is kept for a month. */
+const KEEP_S = 30 * 86_400;
+const memory = new Map<string, ParkingOption[]>();
+
+/** The host's shared cache, when there is one. It outlives this process. */
+const shared = () => (globalThis.caches as unknown as { default?: Cache } | undefined)?.default;
 
 export async function GET(req: Request) {
   const q = new URL(req.url).searchParams;
@@ -14,24 +18,31 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "lat and lon are required" }, { status: 400 });
   }
   const key = `${lat.toFixed(3)},${lon.toFixed(3)}`;
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) {
-    return NextResponse.json({ options: hit.options, available: true } satisfies ParkingPayload);
+  const reply = (options: ParkingOption[]) =>
+    NextResponse.json({ options, available: true } satisfies ParkingPayload);
+  const cacheUrl = `https://bestlane.internal/parking/v1/${key}`;
+  const known =
+    memory.get(key) ??
+    (await shared()
+      ?.match(cacheUrl)
+      .then((r) => r?.json() as Promise<ParkingOption[]> | undefined)
+      .catch(() => undefined));
+  if (known) {
+    memory.set(key, known);
+    return reply(known);
   }
   const tried: string[] = [];
-  if (q.has("why")) {
-    const t = Date.now();
-    const p = await fetch(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lon}&radius=0.8&limit=50&osm_tag=amenity:parking`, { headers: { "User-Agent": "Bestlane/1.0" } });
-    tried.push(`photon ${p.status} ${Date.now() - t}ms ${(await p.text()).slice(0, 1500)}`);
-  }
   const options = await findParking(lat, lon, tried);
   if (!options) {
     console.warn("parking list", tried.join(", "));
-    return NextResponse.json({ options: [], available: false, ...(q.has("why") && { tried }) }, {
+    return NextResponse.json({ options: [], available: false } satisfies ParkingPayload, {
       headers: { "x-parking-tried": tried.join(", ").replace(/[^\x20-\x7e]/g, " ").slice(0, 300) },
     });
   }
-  if (cache.size > 300) cache.delete(cache.keys().next().value!);
-  cache.set(key, { at: Date.now(), options });
-  return NextResponse.json({ options, available: true } satisfies ParkingPayload);
+  if (memory.size > 300) memory.delete(memory.keys().next().value!);
+  memory.set(key, options);
+  await shared()
+    ?.put(cacheUrl, new Response(JSON.stringify(options), { headers: { "Cache-Control": `max-age=${KEEP_S}` } }))
+    .catch(() => {});
+  return reply(options);
 }

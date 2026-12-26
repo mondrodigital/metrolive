@@ -1,4 +1,4 @@
-import { haversine } from "@/lib/geo";
+import { bearing, haversine } from "@/lib/geo";
 
 export interface ParkingOption {
   id: string;
@@ -27,7 +27,9 @@ interface Element {
   tags?: Record<string, string>;
 }
 
+// The first refuses requests from our host but answers phones. The second answers both, and is busy at times.
 const SERVERS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
+const TRIES = 4;
 const RADIUS_M = 800;
 
 const CLOSED_TO_PUBLIC = /^(private|no|permit|residents|employees|delivery|military|students|staff)$/;
@@ -35,8 +37,10 @@ const GARAGE = /^(multi-storey|underground|garage)$/;
 
 /** Garages and lots near a point, closest first, from OpenStreetMap. Works on the server and in the browser. Null when no list answers. */
 export async function findParking(lat: number, lon: number, tried: string[] = []): Promise<ParkingOption[] | null> {
-  const near = `(around:${RADIUS_M},${lat},${lon})`;
-  const query = `[out:json][timeout:8];(nwr${near}[amenity=parking];node${near}[amenity=parking_entrance];);out center tags 250;`;
+  const dLat = RADIUS_M / 110_540;
+  const dLon = RADIUS_M / (111_320 * Math.cos((lat * Math.PI) / 180));
+  const box = `(${[lat - dLat, lon - dLon, lat + dLat, lon + dLon].map((n) => n.toFixed(5)).join(",")})`;
+  const query = `[out:json][timeout:6];(nwr${box}[amenity=parking];node${box}[amenity=parking_entrance];);out center tags 400;`;
   const ask = async (url: string): Promise<Element[]> => {
     try {
       const r = await fetch(url, {
@@ -55,8 +59,24 @@ export async function findParking(lat: number, lon: number, tried: string[] = []
     }
   };
   // Either server has the same list, and each one is busy at times
-  const elements = await Promise.any(SERVERS.map(ask)).catch(() => null);
+  const askAgain = async (url: string): Promise<Element[]> => {
+    for (let n = 1; ; n++) {
+      try {
+        return await ask(url);
+      } catch (e) {
+        const busy = e instanceof Error && /^(429|504)$/.test(e.message);
+        if (!busy || n === TRIES) throw e;
+        await new Promise((done) => setTimeout(done, 500 * n));
+      }
+    }
+  };
+  const elements = await Promise.any(SERVERS.map(askAgain)).catch(() => null);
   return elements && nearest(elements, [lon, lat]);
+}
+
+function compass(from: [number, number], to: [number, number]): string {
+  const names = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
+  return names[Math.round(bearing(from, to) / 45) % 8];
 }
 
 function toOption(e: Element, dest: [number, number]): (ParkingOption & { named: boolean }) | null {
@@ -65,6 +85,7 @@ function toOption(e: Element, dest: [number, number]): (ParkingOption & { named:
   const lon = e.lon ?? e.center?.lon;
   if (lat === undefined || lon === undefined) return null;
   if (CLOSED_TO_PUBLIC.test(t.access ?? "") || /^(street_side|lane|on_kerb|half_on_kerb)$/.test(t.parking ?? "")) return null;
+  if (haversine([lon, lat], dest) > RADIUS_M) return null;
   const garage = GARAGE.test(t.parking ?? "");
   const paid = t.fee ? t.fee !== "no" : null;
   // Unmarked lots are mostly private ones that belong to a building
@@ -75,7 +96,7 @@ function toOption(e: Element, dest: [number, number]): (ParkingOption & { named:
   const meters = haversine([lon, lat], dest);
   return {
     id: `${e.type}${e.id}`,
-    name: known ?? `Parking ${kind.toLowerCase()}`,
+    name: known ?? `${kind} to the ${compass(dest, [lon, lat])}`,
     named: !!known,
     kind,
     lat,
@@ -100,7 +121,8 @@ function nearest(elements: Element[], dest: [number, number]): ParkingOption[] {
     if (!twin) kept.push(o);
   }
   return kept
-    .sort((a, b) => a.walkMin - b.walkMin || Number(b.named) - Number(a.named))
+    // Up to two extra minutes of walking for a garage you can find by name
+    .sort((a, b) => a.walkMin + (a.named ? 0 : 2) - (b.walkMin + (b.named ? 0 : 2)))
     .slice(0, 12)
     .map((o): ParkingOption => ({
       id: o.id, name: o.name, kind: o.kind, lat: o.lat, lon: o.lon, walkMin: o.walkMin, spaces: o.spaces, paid: o.paid,
