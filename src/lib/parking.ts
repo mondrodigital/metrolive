@@ -41,9 +41,10 @@ export async function findParking(lat: number, lon: number, tried: string[] = []
     try {
       const r = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        // Browsers set their own User-Agent and ignore this one
+        headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "Bestlane/1.0 (https://metro-live.mondro.workers.dev)" },
         body: "data=" + encodeURIComponent(query),
-        signal: AbortSignal.timeout(7000),
+        signal: AbortSignal.timeout(9000),
         cache: "no-store",
       });
       if (!r.ok) throw new Error(String(r.status));

@@ -19,10 +19,15 @@ export async function GET(req: Request) {
     return NextResponse.json({ options: hit.options, available: true } satisfies ParkingPayload);
   }
   const tried: string[] = [];
+  if (q.has("why")) {
+    const t = Date.now();
+    const p = await fetch(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lon}&radius=0.8&limit=50&osm_tag=amenity:parking`, { headers: { "User-Agent": "Bestlane/1.0" } });
+    tried.push(`photon ${p.status} ${Date.now() - t}ms ${(await p.text()).slice(0, 1500)}`);
+  }
   const options = await findParking(lat, lon, tried);
   if (!options) {
     console.warn("parking list", tried.join(", "));
-    return NextResponse.json({ options: [], available: false } satisfies ParkingPayload, {
+    return NextResponse.json({ options: [], available: false, ...(q.has("why") && { tried }) }, {
       headers: { "x-parking-tried": tried.join(", ").replace(/[^\x20-\x7e]/g, " ").slice(0, 300) },
     });
   }
