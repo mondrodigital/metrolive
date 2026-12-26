@@ -644,11 +644,16 @@ export async function compareDrives(
       expressNote = "I-66 inside the Beltway is free for everyone right now.";
     }
   }
-  const quickest = ways[0].etaMin;
+  // Paying to arrive later than a cheaper way is never worth a line in the list
+  const beaten = (w: DriveWay) =>
+    isExpress(w) &&
+    ways.some((o) => o !== w && o.toll !== null && o.etaMin <= w.etaMin && o.toll < (w.toll ?? Infinity));
+  const quickest = Math.min(...ways.map((w) => w.etaMin));
   return {
     ways: ways
+      .filter((w) => w === express || !beaten(w))
       .filter((w) => w === free || w === express || w.etaMin <= Math.max(quickest + 20, quickest * 1.6))
-      .filter((w, i) => i < 12 || w === free || w === express),
+      .filter((w, i) => i < 12 || w === free || w === express || w.etaMin === quickest),
     express,
     expressNote,
     free,
