@@ -1,9 +1,8 @@
 import type { CommutePayload } from "@/app/api/commute/route";
-import { cumulative, metersToPath, nearestDistOnPath, resample } from "@/lib/geo";
-import { CORRIDOR_GEOMETRY } from "@/lib/toll-corridors";
+import type { DriveWay } from "@/lib/drive-options";
+import { cumulative, nearestDistOnPath } from "@/lib/geo";
 import { VIVID_LINE_COLOR } from "@/lib/train-model";
 import { LINE_ORDER, type LineCode, type Network } from "@/lib/types";
-import type { LaneKey } from "@/lib/verdict";
 
 type Coord = [number, number];
 export type TripKind = "drive" | "toll" | "walk" | "rail";
@@ -17,7 +16,6 @@ export interface TripFeature {
 /** The one color that always means "your route". */
 export const ROUTE_BLUE = "#2478ff";
 
-const ON_CORRIDOR_M = 260;
 const AT_STATION_M = 260;
 
 const line = (kind: TripKind, coordinates: Coord[], color = ROUTE_BLUE): TripFeature => ({
@@ -25,26 +23,6 @@ const line = (kind: TripKind, coordinates: Coord[], color = ROUTE_BLUE): TripFea
   properties: { kind, color },
   geometry: { type: "LineString", coordinates },
 });
-
-/** The stretches of the drive that run on the Express Lanes the trip is priced for. */
-export function tollStretches(c: CommutePayload): Coord[][] {
-  const paths = [...new Set(c.express.segments.map((s) => s.corridorId))].map(
-    (id) => CORRIDOR_GEOMETRY[id]
-  );
-  if (!paths.length) return [];
-  const runs: Coord[][] = [];
-  let run: Coord[] = [];
-  for (const p of resample(c.express.routeCoords, 120)) {
-    if (paths.some((path) => metersToPath(p, path) < ON_CORRIDOR_M)) {
-      run.push(p);
-    } else {
-      if (run.length > 1) runs.push(run);
-      run = [];
-    }
-  }
-  if (run.length > 1) runs.push(run);
-  return runs;
-}
 
 /** The Metro ride as line-colored track, with at most one transfer. */
 function railLegs(c: CommutePayload, net: Network): TripFeature[] {
@@ -95,9 +73,9 @@ function railLegs(c: CommutePayload, net: Network): TripFeature[] {
   return best ? best.legs() : [];
 }
 
-/** Everything the map draws for a trip, for the one option the person is looking at. */
-export function tripFeatures(c: CommutePayload, lane: LaneKey, net: Network | null): TripFeature[] {
-  if (lane === "metro") {
+/** Everything the map draws for a trip: the one way to drive being looked at, or Metro when `way` is null. */
+export function tripFeatures(c: CommutePayload, way: DriveWay | null, net: Network | null): TripFeature[] {
+  if (!way) {
     const { accessCoords, egressCoords, accessMode } = c.metro;
     return [
       ...(accessCoords.length > 1 ? [line(accessMode === "drive" ? "drive" : "walk", accessCoords)] : []),
@@ -105,10 +83,5 @@ export function tripFeatures(c: CommutePayload, lane: LaneKey, net: Network | nu
       ...(egressCoords.length > 1 ? [line("walk", egressCoords)] : []),
     ];
   }
-  const coords = lane === "express" ? c.express.routeCoords : c.freeLanes.routeCoords;
-  if (coords.length < 2) return [];
-  return [
-    line("drive", coords),
-    ...(lane === "express" ? tollStretches(c).map((r) => line("toll", r, "#ffffff")) : []),
-  ];
+  return [line("drive", way.routeCoords), ...way.tollCoords.map((r) => line("toll", r, "#ffffff"))];
 }

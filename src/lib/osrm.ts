@@ -44,6 +44,13 @@ function roadName(step: OsrmStep): string | null {
   return /Parkway|Access Road|Toll Road|Greenway|Beltway/.test(step.name ?? "") ? step.name! : null;
 }
 
+/** ["I-66", "VA-28"] becomes "I-66 and VA-28". */
+export function joinNames(names: string[]): string {
+  return names.length > 1
+    ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
+    : names[0] ?? "Local roads";
+}
+
 function describe(route: OsrmRoute): Pick<DrivePath, "via" | "roads" | "unpricedToll"> {
   const roads: Record<string, number> = {};
   const meters = new Map<string, number>();
@@ -69,10 +76,7 @@ function describe(route: OsrmRoute): Pick<DrivePath, "via" | "roads" | "unpriced
   );
   // Map keeps first-seen order, which is the order they are driven
   const names = [...meters.keys()].filter((n) => main.has(n));
-  const via =
-    names.length > 1
-      ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`
-      : names[0] ?? "Local roads";
+  const via = joinNames(names);
   return { via, roads, unpricedToll: tollMeters > 1500 ? toll : null };
 }
 

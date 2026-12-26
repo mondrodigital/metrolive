@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { haversine } from "@/lib/geo";
-import { compareDrives, type MatchedCorridorToll } from "@/lib/drive-options";
+import { compareDrives, type DriveWay, type MatchedCorridorToll } from "@/lib/drive-options";
 import { PRESET_PLACES } from "@/lib/toll-corridors";
 import { getLiveTolls } from "@/lib/tolls-service";
 import { getLiveTraffic, type TrafficIncident } from "@/lib/traffic-service";
@@ -19,7 +19,11 @@ export interface CommutePayload {
   from: ResolvedPlace;
   to: ResolvedPlace;
   updatedAtET: string;
+  /** Every way to drive it, best first. */
+  ways: DriveWay[];
   express: {
+    /** The matching entry in `ways`. */
+    wayId: string | null;
     totalToll: number | null;
     hasUnavailableSegment: boolean;
     etaMin: number;
@@ -30,19 +34,13 @@ export interface CommutePayload {
     segments: MatchedCorridorToll[];
     /** Why there is no Express option, when the reason is worth knowing. */
     note: string | null;
-    via: string;
-    routeCoords: [number, number][];
-    distanceMiles: number;
   };
   freeLanes: {
+    /** The matching entry in `ways`. */
+    wayId: string;
     toll: 0;
-    via: string;
-    routeCoords: [number, number][];
-    distanceMiles: number;
     /** The toll road on the path when there is no way to drive for free. */
     tollRoad: string | null;
-    /** Slower free ways to go that use different roads. */
-    otherWays: Array<{ via: string; etaMin: number }>;
     etaMin: number;
     delayMin: number;
     delayNote: string;
@@ -298,8 +296,8 @@ export async function GET(request: Request) {
   const { express: exp, free } = drive;
   const totalToll = exp ? exp.toll : 0;
   const hasUnavailableSegment = exp !== null && exp.toll === null;
-  const expressEtaMin = exp ? exp.expressMin : free.freeMin;
-  const freeEtaMin = free.freeMin;
+  const expressEtaMin = exp ? exp.etaMin : free.etaMin;
+  const freeEtaMin = free.etaMin;
   const timeSavedMin = Math.max(0, freeEtaMin - expressEtaMin);
   const delayMin = free.delayMin;
   const nearbyIncidents = free.incidents;
@@ -475,8 +473,8 @@ export async function GET(request: Request) {
         : `${freeEtaMin} min door-to-door · $0 toll`;
   }
 
-  const freeMiles = Number(free.path.miles.toFixed(1));
-  const expressMiles = Number((exp ?? free).path.miles.toFixed(1));
+  const freeMiles = free.miles;
+  const expressMiles = (exp ?? free).miles;
   const accessMilesRounded = Number(accessLeg.miles.toFixed(1));
   const egressMilesRounded = Number(egressLeg.miles.toFixed(1));
 
@@ -484,7 +482,9 @@ export async function GET(request: Request) {
     from: fromPlace,
     to: toPlace,
     updatedAtET: tolls.etClock,
+    ways: drive.ways,
     express: {
+      wayId: exp?.id ?? null,
       totalToll,
       hasUnavailableSegment,
       etaMin: expressEtaMin,
@@ -494,17 +494,11 @@ export async function GET(request: Request) {
       verdict,
       segments: exp?.segments ?? [],
       note: drive.expressNote,
-      via: (exp ?? free).path.via,
-      routeCoords: exp?.path.coords ?? [],
-      distanceMiles: expressMiles,
     },
     freeLanes: {
+      wayId: free.id,
       toll: 0,
-      via: free.path.via,
-      routeCoords: free.path.coords,
-      distanceMiles: freeMiles,
-      tollRoad: free.path.unpricedToll ?? (free.noFreeLanes ? "I-66" : null),
-      otherWays: drive.otherFree.map((o) => ({ via: o.path.via, etaMin: o.freeMin })),
+      tollRoad: free.tollRoad ?? (free.toll === 0 ? null : "I-66"),
       etaMin: freeEtaMin,
       delayMin,
       delayNote:

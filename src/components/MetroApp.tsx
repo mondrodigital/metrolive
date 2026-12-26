@@ -38,8 +38,8 @@ import {
   type RankedRoute,
   type UsedRoute,
 } from "@/lib/routes";
-import { ROUTE_BLUE, tollStretches, tripFeatures } from "@/lib/trip-map";
-import { buildVerdict, type LaneKey } from "@/lib/verdict";
+import { ROUTE_BLUE, tripFeatures } from "@/lib/trip-map";
+import { buildVerdict, choiceFor, chosenWay, laneOf, type Choice } from "@/lib/verdict";
 import GlancePanel, { type PanelView, type SheetSize, type Tab } from "@/components/GlancePanel";
 import RoadsTab, { hasRoadReports } from "@/components/RoadsTab";
 import MapControls, { type ThemePref } from "@/components/MapControls";
@@ -311,8 +311,10 @@ export default function MetroApp() {
   const tripRef = useRef(trip);
   const commuteReqRef = useRef(0);
   const [tripOpen, setTripOpen] = useState(false);
-  const [lane, setLane] = useState<LaneKey>("express");
-  const laneRef = useRef<LaneKey>("express");
+  const [choice, setChoice] = useState<Choice>("metro");
+  const choiceRef = useRef<Choice>("metro");
+  const way = useMemo(() => (commuteData ? chosenWay(commuteData, choice) : null), [commuteData, choice]);
+  const lane = laneOf(way);
   const [usedRoutes, setUsedRoutes] = useState<UsedRoute[]>([]);
   const [routeData, setRouteData] = useState<Record<string, CommutePayload | null>>({});
   const [showAllRoutes, setShowAllRoutes] = useState(false);
@@ -709,7 +711,7 @@ export default function MetroApp() {
         saveUsedRoutes(next);
         return next;
       });
-      chooseLane(buildVerdict(data).winner, data);
+      choose(choiceFor(data, buildVerdict(data).winner), data);
     } catch {
       if (req === commuteReqRef.current && !quiet) {
         setCommuteData(null);
@@ -721,16 +723,16 @@ export default function MetroApp() {
   }
 
   /** Shows one way of making the trip on the map and in the breakdown. */
-  function chooseLane(next: LaneKey, data = commuteData) {
-    setLane(next);
-    laneRef.current = next;
+  function choose(next: Choice, data = commuteData) {
+    setChoice(next);
+    choiceRef.current = next;
     if (mapLayerRef.current === "roads") frameRoute(data);
   }
 
   function frameRoute(data: CommutePayload | null) {
     const map = mapRef.current;
     if (!map || !data) return;
-    const coords = tripFeatures(data, laneRef.current, networkRef.current).flatMap(
+    const coords = tripFeatures(data, chosenWay(data, choiceRef.current), networkRef.current).flatMap(
       (f) => f.geometry.coordinates
     );
     const bounds = new maplibregl.LngLatBounds();
@@ -1077,7 +1079,7 @@ export default function MetroApp() {
     if (routeSrc) {
       routeSrc.setData({
         type: "FeatureCollection",
-        features: commuteData ? tripFeatures(commuteData, lane, networkRef.current) : [],
+        features: commuteData ? tripFeatures(commuteData, way, networkRef.current) : [],
       });
     }
 
@@ -1108,7 +1110,7 @@ export default function MetroApp() {
           : [],
       });
     }
-  }, [ready, mapLayer, tollsData, commuteData, dirGroup, lane]);
+  }, [ready, mapLayer, tollsData, commuteData, dirGroup, way, lane]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2845,17 +2847,14 @@ export default function MetroApp() {
   }, [ready, mapLayer, commuteData, tollsData, trafficData, dirGroup, zoom, tick]);
 
   const tollPath = useMemo(
-    () =>
-      commuteData
-        ? tollStretches(commuteData).reduce<[number, number][]>((a, b) => (b.length > a.length ? b : a), [])
-        : [],
-    [commuteData]
+    () => (way?.tollCoords ?? []).reduce<[number, number][]>((a, b) => (b.length > a.length ? b : a), []),
+    [way]
   );
 
   // The route's single price tag, placed along the toll stretch where it clears both place names
   const tollTag = useMemo(() => {
     const map = mapRef.current;
-    const toll = commuteData?.express.totalToll;
+    const toll = way?.toll;
     if (!map || !ready || mapLayer !== "roads" || lane !== "express" || !commuteData) return null;
     if (toll === null || toll === undefined || tollPath.length < 2) return null;
     const inset = mapInsets();
@@ -2871,7 +2870,7 @@ export default function MetroApp() {
     }
     return null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, mapLayer, lane, commuteData, tollPath, zoom, tick]);
+  }, [ready, mapLayer, lane, way, commuteData, tollPath, zoom, tick]);
 
   const affectedLines = useMemo(() => {
     const set = new Set<LineCode>();
@@ -2893,7 +2892,7 @@ export default function MetroApp() {
     const list = commuteData
       ? lane === "metro"
         ? []
-        : commuteData.freeLanes.nearbyIncidents
+        : way?.incidents ?? []
       : trafficData.incidents.filter((i) => i.isHighImpact);
     if (selectedIncident && !list.some((i) => i.id === selectedIncident.id)) {
       list.unshift(selectedIncident);
@@ -3029,11 +3028,11 @@ export default function MetroApp() {
               commute={commuteData}
               loading={commuteLoading}
               failed={commuteError !== null}
-              lane={lane}
+              choice={choice}
               onBack={() => openTab("routes")}
-              onLane={(l) => {
+              onChoose={(c) => {
                 showRoads();
-                chooseLane(l);
+                choose(c);
               }}
               onEdit={() => {
                 setPanelView("trip");

@@ -133,6 +133,19 @@ export function getMapsGoUrl(
   )}&travelmode=${mode === "transit" ? "transit" : "driving"}`;
 }
 
+/** Directions that follow a chosen path by passing through a few points on it. */
+export function getWayUrl(dest: { lat: number; lon: number }, stops: Array<[number, number]>): string {
+  if (!stops.length) return getMapsGoUrl(dest, "drive");
+  const at = (lat: number, lon: number) => `${lat.toFixed(5)},${lon.toFixed(5)}`;
+  const params = new URLSearchParams({
+    api: "1",
+    destination: at(dest.lat, dest.lon),
+    waypoints: stops.map(([lon, lat]) => at(lat, lon)).join("|"),
+    travelmode: "driving",
+  });
+  return `https://www.google.com/maps/dir/?${params}`;
+}
+
 export function getTollStatusBadge(
   toll: number | null
 ): { label: "Cheap" | "Normal" | "Surging"; tone: "cheap" | "normal" | "surging" } | null {

@@ -119,8 +119,8 @@ export const OD_95_PAIRS: Od495Pair[] = [{"dir":"N","entryId":"202NO","entryLabe
  */
 export function gantriesPassed66Out(entryId: number, exitLon: number): number[] {
   const ids = [entryId];
-  const entry = GANTRIES_66_OUT.find((g) => g.id === entryId);
-  if (entry?.dir === "E") {
+  // Gantries 400 to 412 face east, 413 to 425 face west
+  if (entryId <= 412) {
     const beforeFairLakes = entryId <= 406;
     const pastRt28 = beforeFairLakes && exitLon > -77.39;
     if (pastRt28) ids.push(407);

@@ -1,9 +1,9 @@
 "use client";
 
 import type { CommutePayload } from "@/app/api/commute/route";
-import { getMapsGoUrl } from "@/lib/saved-places";
-import { buildVerdict, type LaneKey } from "@/lib/verdict";
-import LaneDetail from "./LaneDetail";
+import { getMapsGoUrl, getWayUrl } from "@/lib/saved-places";
+import { buildVerdict, choiceFor, chosenWay, laneOf, type Choice } from "@/lib/verdict";
+import WaysList from "./WaysList";
 import { Chevron, EditIcon, SwapIcon } from "./icons";
 
 interface RouteViewProps {
@@ -13,8 +13,8 @@ interface RouteViewProps {
   loading: boolean;
   failed: boolean;
   /** The option being shown on the map and broken down below. */
-  lane: LaneKey;
-  onLane: (lane: LaneKey) => void;
+  choice: Choice;
+  onChoose: (choice: Choice) => void;
   onBack: () => void;
   onEdit: () => void;
   onSwap: () => void;
@@ -26,6 +26,8 @@ interface RouteViewProps {
 
 export default function RouteView(p: RouteViewProps) {
   const verdict = p.commute ? buildVerdict(p.commute) : null;
+  const way = p.commute ? chosenWay(p.commute, p.choice) : null;
+  const lane = laneOf(way);
 
   return (
     <>
@@ -58,7 +60,7 @@ export default function RouteView(p: RouteViewProps) {
             </div>
             <a
               className="bl-go"
-              href={getMapsGoUrl(p.commute.to, p.lane === "metro" ? "transit" : "drive")}
+              href={way ? getWayUrl(p.commute.to, way.stops) : getMapsGoUrl(p.commute.to, "transit")}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Start directions in your maps app"
@@ -76,8 +78,9 @@ export default function RouteView(p: RouteViewProps) {
                   (l.key === verdict.winner ? " is-best" : "") +
                   (l.muted ? " is-muted" : "")
                 }
-                aria-pressed={p.lane === l.key}
-                onClick={() => p.onLane(l.key)}
+                aria-pressed={lane === l.key}
+                disabled={l.min === null}
+                onClick={() => p.onChoose(choiceFor(p.commute!, l.key))}
               >
                 <span className="bl-lane-name">{l.name}</span>
                 <strong>
@@ -94,7 +97,14 @@ export default function RouteView(p: RouteViewProps) {
               </button>
             ))}
           </div>
-          <LaneDetail lane={p.lane} commute={p.commute} />
+          {p.commute.express.note && <p className="bl-note">{p.commute.express.note}</p>}
+          <WaysList
+            key={`${p.from}>${p.to}`}
+            commute={p.commute}
+            best={choiceFor(p.commute, verdict.winner)}
+            chosen={way?.id ?? "metro"}
+            onChoose={p.onChoose}
+          />
           <footer className="bl-foot">
             <span>Updated {p.commute.updatedAtET}</span>
             <span className="bl-actions">
