@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { ParkingOption, ParkingPayload } from "@/app/api/parking/route";
+import { findParking, type ParkingOption, type ParkingPayload } from "@/lib/parking";
 import { Chevron } from "./icons";
 
 const SHOWN = 4;
@@ -25,6 +25,18 @@ function facts(o: ParkingOption): string {
     .join(", ");
 }
 
+async function loadParking(lat: number, lon: number): Promise<ParkingPayload> {
+  try {
+    const r = await fetch(`/api/parking?lat=${lat}&lon=${lon}`);
+    const d = r.ok ? ((await r.json()) as ParkingPayload) : null;
+    if (d?.available) return d;
+  } catch {
+    // Fall through and ask from here
+  }
+  const options = await findParking(lat, lon).catch(() => null);
+  return { options: options ?? [], available: options !== null };
+}
+
 /** Garages and lots near the destination. Choosing one sends directions there. Hidden when there's little to choose from. */
 export default function ParkingPicker({ dest, destName, driveMin, chosen, onChoose }: ParkingPickerProps) {
   const [data, setData] = useState<ParkingPayload | null>(null);
@@ -33,12 +45,11 @@ export default function ParkingPicker({ dest, destName, driveMin, chosen, onChoo
   const { lat, lon } = dest;
 
   useEffect(() => {
-    const ctrl = new AbortController();
-    fetch(`/api/parking?lat=${lat}&lon=${lon}`, { signal: ctrl.signal })
-      .then((r) => (r.ok ? (r.json() as Promise<ParkingPayload>) : null))
-      .then((d) => d && setData(d))
-      .catch(() => {});
-    return () => ctrl.abort();
+    let live = true;
+    void loadParking(lat, lon).then((d) => live && setData(d));
+    return () => {
+      live = false;
+    };
   }, [lat, lon]);
 
   if (!data) return null;

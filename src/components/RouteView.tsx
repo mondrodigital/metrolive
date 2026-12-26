@@ -1,7 +1,7 @@
 "use client";
 
 import type { CommutePayload } from "@/app/api/commute/route";
-import type { ParkingOption } from "@/app/api/parking/route";
+import type { ParkingOption } from "@/lib/parking";
 import { getMapsGoUrl } from "@/lib/saved-places";
 import { buildVerdict, choiceFor, chosenWay, laneOf, type Choice } from "@/lib/verdict";
 import ParkingPicker from "./ParkingPicker";

@@ -1,6 +1,6 @@
 "use client";
 
-import type { ParkingOption } from "@/app/api/parking/route";
+import type { ParkingOption } from "@/lib/parking";
 import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { Map as MapLibreMap, MercatorCoordinate } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
