@@ -407,7 +407,7 @@ function evaluate(path: DrivePath, isDefault: boolean, raw: Raw, incidents: Traf
     // Every lane of I-66 Inside is tolled when tolls are on, so there is nothing to choose
     const picks: Array<Portion | null> =
       segment.corridorId === "i66-inside" ? [all] : [null, all, ...portions(run, segment, points, raw)];
-    return { run, perMile, picks };
+    return { run, perMile, picks, whole: all };
   });
   const mixes = choices.reduce<Array<Array<Portion | null>>>(
     (acc, c) => acc.flatMap((m) => c.picks.map((p) => [...m, p])),
@@ -423,7 +423,7 @@ function evaluate(path: DrivePath, isDefault: boolean, raw: Raw, incidents: Traf
     interstate < 0.05
       ? local > 0.5
         ? "Back roads"
-        : "Main roads, no highway"
+        : "Main roads"
       : local > 0.35
       ? "Highway and back roads"
       : "Regular lanes";
@@ -468,8 +468,9 @@ function evaluate(path: DrivePath, isDefault: boolean, raw: Raw, incidents: Traf
     };
   });
 
+  const whole = mixes.findIndex((m) => m.every((p, k) => p === choices[k].whole));
   return {
-    ways: dropWorse(ways).sort((a, b) => score(a) - score(b)).slice(0, 4),
+    ways: shortlist(dropWorse(ways, ways[whole])),
     covered: priced.map((p) => `${p.segment.corridorId} ${p.segment.direction}`),
     closed: priced.some((p) => p.segment.status === "closed"),
     freeInside: priced.some((p) => p.segment.status === "free-off-peak"),
@@ -479,16 +480,23 @@ function evaluate(path: DrivePath, isDefault: boolean, raw: Raw, incidents: Traf
 const isExpress = (w: DriveWay) => w.segments.length > 0;
 
 /** On the same road, paying more has to save time. */
-function dropWorse(ways: DriveWay[]): DriveWay[] {
+function dropWorse(ways: DriveWay[], full: DriveWay | undefined): DriveWay[] {
   return ways.filter(
     (w, k) =>
       !ways.some((o, i) => {
         if (i === k || o.toll === null || w.toll === null) return false;
-        // Always keep the full Express option next to the free one, even when it saves nothing
-        if (isExpress(w) && !isExpress(o)) return false;
+        // Keep the whole Express stretch next to the free one, even when it saves nothing
+        if (w === full && !isExpress(o)) return false;
         return o.toll <= w.toll && o.etaMin <= w.etaMin && (o.toll < w.toll || o.etaMin < w.etaMin || i < k);
       })
   );
+}
+
+/** The best few on one road, always with the quickest among them. */
+function shortlist(ways: DriveWay[]): DriveWay[] {
+  const ranked = [...ways].sort((a, b) => score(a) - score(b));
+  const quickest = [...ways].sort((a, b) => a.etaMin - b.etaMin)[0];
+  return ranked.filter((w, i) => i < 4 || w === quickest || w.toll === 0);
 }
 
 /** True when most of path `a` runs along path `b`. */
@@ -624,7 +632,10 @@ export async function compareDrives(
   ways = ways.filter((w) => !ids.has(w.id) && !!ids.add(w.id));
   const free = ways.filter(isFree).sort((a, b) => a.etaMin - b.etaMin)[0] ??
     [...ways].sort((a, b) => (a.toll ?? 99) - (b.toll ?? 99))[0];
-  const express = ways.find((w) => isExpress(w) && !w.tollRoad) ?? null;
+  // The one to weigh against the free lanes: the best value that saves real time, or else the quickest
+  const paid = ways.filter((w) => isExpress(w) && !w.tollRoad);
+  const express =
+    paid.find((w) => w.etaMin <= free.etaMin - 3) ?? [...paid].sort((a, b) => a.etaMin - b.etaMin)[0] ?? null;
   let expressNote: string | null = null;
   if (!express) {
     if (results.some((r) => r.closed)) {
@@ -637,7 +648,7 @@ export async function compareDrives(
   return {
     ways: ways
       .filter((w) => w === free || w === express || w.etaMin <= Math.max(quickest + 20, quickest * 1.6))
-      .slice(0, 12),
+      .filter((w, i) => i < 12 || w === free || w === express),
     express,
     expressNote,
     free,

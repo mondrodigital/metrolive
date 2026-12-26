@@ -5,7 +5,7 @@ import type { CommutePayload } from "@/app/api/commute/route";
 import { money, type Choice } from "@/lib/verdict";
 import { MetroTrip, WayDetail } from "./LaneDetail";
 
-const SHOWN = 5;
+const SHOWN = 6;
 
 interface WaysListProps {
   commute: CommutePayload;
@@ -14,7 +14,7 @@ interface WaysListProps {
   onChoose: (choice: Choice) => void;
 }
 
-/** Every way to make the trip, best first. The chosen one opens in place and is the one on the map. */
+/** Every way to make the trip. The chosen one opens in place and is the one on the map. */
 export default function WaysList({ commute, best, chosen, onChoose }: WaysListProps) {
   const [all, setAll] = useState(false);
   const { ways, metro } = commute;
@@ -38,9 +38,9 @@ export default function WaysList({ commute, best, chosen, onChoose }: WaysListPr
       detail: <MetroTrip commute={commute} />,
     },
   ];
-  // The recommendation leads. Metro follows it when it makes sense, and goes last when it doesn't.
+  // The recommendation leads, then quickest to slowest, so the price of each saved minute is easy to follow
   const rank = (r: (typeof rows)[number]) =>
-    r.id === best ? -1 : r.id === "metro" ? (metro.metroPractical ? 2.5 : 99) : ways.findIndex((w) => w.id === r.id);
+    r.id === best ? -1 : r.id === "metro" && !metro.metroPractical ? 9999 : r.min;
   rows.sort((a, b) => rank(a) - rank(b));
   const quickest = Math.min(...ways.map((w) => w.etaMin), metro.metroPractical ? metro.etaMin : Infinity);
   const bestMin = rows.find((r) => r.id === best)?.min;

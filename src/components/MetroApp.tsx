@@ -1333,7 +1333,8 @@ export default function MetroApp() {
     }
 
     boot().catch((err: unknown) => {
-      setError(err instanceof Error ? err.message : "Failed to start map");
+      console.warn("Map did not start", err);
+      setError("The map can't load in this browser. Routes, tolls, and times still work.");
     });
 
     // Poll every 5 seconds for crisp, low-latency live WMATA updates
