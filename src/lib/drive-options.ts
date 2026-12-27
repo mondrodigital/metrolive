@@ -832,8 +832,10 @@ async function useLiveTimes(
     Math.min(...results[i].ways.filter(test).map(score));
   const rank = (test?: (w: DriveWay) => boolean) =>
     paths.map((_, i) => i).filter((i) => best(i, test) < Infinity).sort((a, b) => best(a, test) - best(b, test));
-  // The best free way and the best Express way always make the cut
-  const picked = [...new Set([rank((w) => w.toll === 0)[0], rank(isExpress)[0], ...rank()])]
+  const soonest = (i: number) => Math.min(...results[i].ways.filter(isExpress).map((w) => w.etaMin));
+  const quickExpress = rank(isExpress).sort((a, b) => soonest(a) - soonest(b))[0];
+  // The best free way, the best value Express and the quickest Express always make the cut
+  const picked = [...new Set([rank((w) => w.toll === 0)[0], rank(isExpress)[0], quickExpress, ...rank()])]
     .filter((i) => i !== undefined)
     .slice(0, limit);
   const timed = await Promise.all(picked.map((i) => timePath(paths[i].coords, results[i].breaks, results[i].lanes)));
