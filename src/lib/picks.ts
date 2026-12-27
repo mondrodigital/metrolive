@@ -22,6 +22,8 @@ const MAX_PICKS = 4;
 
 export const costOf = (w: DriveWay) => (w.toll === null ? "Toll" : w.toll === 0 ? "Free" : money(w.toll));
 
+const roadsOf = (w: DriveWay) => w.via.split(/, | and /);
+
 /** Narrows every way there to a short list. `chosen` is always on it, even when it came from the full list. */
 export function pickWays(c: CommutePayload, chosen: Choice): Pick[] {
   const best = choiceFor(c, buildVerdict(c).winner);
@@ -36,7 +38,7 @@ export function pickWays(c: CommutePayload, chosen: Choice): Pick[] {
     const kind = w.note === "Regular lanes" ? null : w.note;
     picks.push({
       choice: w.id,
-      title: title ?? (plain ? `Via ${w.via.split(/, | and /)[0]}` : "Express"),
+      title: title ?? (plain ? "" : "Express"),
       note: plain ? kind : road,
       min: w.etaMin,
       cost: costOf(w),
@@ -76,6 +78,16 @@ export function pickWays(c: CommutePayload, chosen: Choice): Pick[] {
   if (metroFits && picks.length < MAX_PICKS) addMetro();
   if (chosen === "metro") addMetro();
   else add(byId(chosen));
+
+  // The rest go by a road that sets them apart from the others on the list
+  for (const p of picks) {
+    if (p.title || !p.way) continue;
+    const taken = new Set(picks.flatMap((o) => (o !== p && o.way ? roadsOf(o.way) : [])));
+    const roads = roadsOf(p.way);
+    const own = roads.find((r) => !taken.has(r) && !picks.some((o) => o.title === `Via ${r}`));
+    p.title = `Via ${own ?? roads[0]}`;
+    p.note = p.way.via === roads[0] ? p.note : p.way.via;
+  }
   return picks;
 }
 
