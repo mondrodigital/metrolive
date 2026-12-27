@@ -1,0 +1,98 @@
+import type { CommutePayload } from "@/app/api/commute/route";
+import type { DriveWay } from "@/lib/drive-options";
+import { metersToPath, resample } from "@/lib/geo";
+import { buildVerdict, choiceFor, money, type Choice } from "@/lib/verdict";
+
+type Coord = [number, number];
+
+/** One of the few options worth choosing between. */
+export interface Pick {
+  choice: Choice;
+  /** What it's good for, such as "Fastest". The roads when it has no special claim. */
+  title: string;
+  note: string | null;
+  min: number;
+  cost: string;
+  best: boolean;
+  /** Null for Metro. */
+  way: DriveWay | null;
+}
+
+const MAX_PICKS = 4;
+
+export const costOf = (w: DriveWay) => (w.toll === null ? "Toll" : w.toll === 0 ? "Free" : money(w.toll));
+
+/** Narrows every way there to a short list. `chosen` is always on it, even when it came from the full list. */
+export function pickWays(c: CommutePayload, chosen: Choice): Pick[] {
+  const best = choiceFor(c, buildVerdict(c).winner);
+  const free = c.freeLanes.etaMin;
+  const picks: Pick[] = [];
+
+  const add = (w: DriveWay | undefined, title?: string) => {
+    if (!w || picks.some((p) => p.choice === w.id)) return;
+    const saves = w.toll ? free - w.etaMin : 0;
+    const road = w.segments.length ? `${w.via} Express` : w.via;
+    const kind = w.note === "Regular lanes" || w.tollRoad ? "Another way" : w.note;
+    picks.push({
+      choice: w.id,
+      title: title ?? (w.segments.length ? "Express" : kind),
+      note: [road, saves > 0 && `saves ${saves} min`].filter(Boolean).join(", ") || null,
+      min: w.etaMin,
+      cost: costOf(w),
+      best: w.id === best,
+      way: w,
+    });
+  };
+  const addMetro = (title?: string) => {
+    if (picks.some((p) => p.choice === "metro")) return;
+    picks.push({
+      choice: "metro",
+      title: title ?? "Metro",
+      note: title ? "Metro" : `From ${c.metro.originStation.name}`,
+      min: c.metro.etaMin,
+      cost: money(c.metro.totalCost),
+      best: best === "metro",
+      way: null,
+    });
+  };
+
+  const byId = (id: string | null) => c.ways.find((w) => w.id === id);
+  if (best === "metro") addMetro("Best pick");
+  else add(byId(best), "Best pick");
+  const bestMin = picks[0]?.min ?? free;
+
+  const fastest = [...c.ways].filter((w) => !w.tollRoad).sort((a, b) => a.etaMin - b.etaMin)[0];
+  if (fastest && fastest.etaMin < bestMin) add(fastest, "Fastest");
+  if (best !== c.freeLanes.wayId) add(byId(c.freeLanes.wayId), c.freeLanes.tollRoad ? undefined : "Best free way");
+  if (c.express.timeSavedMin >= 3) add(byId(c.express.wayId), "Cheaper Express");
+
+  const metroFits = c.metro.metroPractical && c.metro.etaMin <= bestMin + 25;
+  // Fill up with different roads, not the same road at another price
+  for (const w of c.ways) {
+    if (picks.length >= MAX_PICKS - (metroFits && best !== "metro" ? 1 : 0)) break;
+    if (w.toll === 0 && !picks.some((p) => p.way?.via === w.via)) add(w);
+  }
+  if (metroFits && picks.length < MAX_PICKS) addMetro();
+  if (chosen === "metro") addMetro();
+  else add(byId(chosen));
+  return picks;
+}
+
+/**
+ * Good spots along each path for its label, best first. Prefers the part of the road no other
+ * option uses, so it's clear which line a label belongs to.
+ */
+export function labelSpots(ways: DriveWay[]): Map<string, Coord[]> {
+  const out = new Map<string, Coord[]>();
+  ways.forEach((w, k) => {
+    const pts = resample(w.routeCoords, Math.max(200, (w.miles * 1609) / 36)).slice(2, -2);
+    const others = ways.filter((o) => o !== w).map((o) => o.routeCoords);
+    const gap = pts.map((p) => Math.min(4000, ...others.map((o) => metersToPath(p, o))));
+    const middle = (pts.length - 1) * (0.5 + 0.17 * (k % 2 ? 1 : -1) * Math.ceil(k / 2));
+    const order = pts
+      .map((p, i) => ({ p, cost: Math.abs(i - middle) - (gap[i] > 250 ? 1000 + gap[i] / 100 : 0) }))
+      .sort((a, b) => a.cost - b.cost);
+    out.set(w.id, order.map((o) => o.p));
+  });
+  return out;
+}

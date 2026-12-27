@@ -1,130 +1,102 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { findParking, type ParkingOption, type ParkingPayload } from "@/lib/parking";
+import { useState } from "react";
+import type { ParkingOption, ParkingPayload } from "@/lib/parking";
 import { Chevron } from "./icons";
 
-const SHOWN = 4;
+const SHOWN = 5;
+
+const pricesAt = (p: { lat: number; lon: number }) =>
+  `https://spothero.com/search?latitude=${p.lat.toFixed(5)}&longitude=${p.lon.toFixed(5)}`;
+
+/** The one-line way in, on the route screen. */
+export function ParkingRow({
+  list,
+  chosen,
+  onOpen,
+}: {
+  list: ParkingPayload | null;
+  chosen: ParkingOption | null;
+  onOpen: () => void;
+}) {
+  if (!list || (list.available && list.options.length < 2 && !chosen)) return null;
+  return (
+    <button type="button" className="bl-parking-head" onClick={onOpen}>
+      <span className="bl-parking-p" aria-hidden="true">
+        P
+      </span>
+      <span className="bl-pick-name">{chosen ? chosen.name : "Choose parking"}</span>
+      <span className="bl-parking-meta">
+        {chosen ? `${chosen.walkMin} min walk` : list.options.length ? `${list.options.length} nearby` : null}
+      </span>
+      <span className="bl-parking-chev">
+        <Chevron />
+      </span>
+    </button>
+  );
+}
 
 interface ParkingPickerProps {
-  dest: { lat: number; lon: number };
   destName: string;
-  /** Minutes to drive there the way that's chosen. */
-  driveMin: number;
+  dest: { lat: number; lon: number };
+  list: ParkingPayload | null;
   chosen: ParkingOption | null;
   onChoose: (option: ParkingOption | null) => void;
+  onDone: () => void;
 }
 
-function facts(o: ParkingOption): string {
-  return [
-    `${o.walkMin} min walk`,
-    o.paid === null ? null : o.paid ? "paid" : "free",
-    o.spaces ? `${o.spaces} spaces` : null,
-  ]
-    .filter(Boolean)
-    .join(", ");
-}
-
-async function loadParking(lat: number, lon: number): Promise<ParkingPayload> {
-  try {
-    const r = await fetch(`/api/parking?lat=${lat}&lon=${lon}`);
-    const d = r.ok ? ((await r.json()) as ParkingPayload) : null;
-    if (d?.available) return d;
-  } catch {
-    // Fall through and ask from here
-  }
-  const options = await findParking(lat, lon).catch(() => null);
-  return { options: options ?? [], available: options !== null };
-}
-
-/** Garages and lots near the destination. Choosing one sends directions there. Hidden when there's little to choose from. */
-export default function ParkingPicker({ dest, destName, driveMin, chosen, onChoose }: ParkingPickerProps) {
-  const [data, setData] = useState<ParkingPayload | null>(null);
-  const [open, setOpen] = useState(false);
+/** Garages and lots near the destination, matching the pins on the map. */
+export default function ParkingPicker({ destName, dest, list, chosen, onChoose, onDone }: ParkingPickerProps) {
   const [all, setAll] = useState(false);
-  const { lat, lon } = dest;
-
-  useEffect(() => {
-    let live = true;
-    void loadParking(lat, lon).then((d) => live && setData(d));
-    return () => {
-      live = false;
-    };
-  }, [lat, lon]);
-
-  if (!data) return null;
-  const { options } = data;
-  if (data.available && options.length < 2 && !chosen) return null;
-  const visible = all ? options : options.slice(0, SHOWN);
-  const pick = (o: ParkingOption | null) => {
-    onChoose(o);
-    setOpen(false);
-  };
+  const options = list?.options ?? [];
+  const visible = options.filter((o, i) => all || i < SHOWN || o.id === chosen?.id);
 
   return (
-    <section className="bl-parking" aria-label="Parking">
-      <button type="button" className="bl-parking-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="bl-parking-p" aria-hidden="true">
-          P
-        </span>
-        <span className="bl-way-name">
-          {chosen ? `Park at ${chosen.name}` : `Find parking near ${destName}`}
-          <small>
-            {chosen
-              ? `${driveMin} min drive, then ${chosen.walkMin} min walk`
-              : options.length
-              ? `${options.length} places, closest is a ${options[0].walkMin} min walk`
-              : "Check prices and open spots"}
-          </small>
-        </span>
-        <span className={"bl-parking-chev" + (open ? " is-open" : "")}>
+    <section aria-label="Parking">
+      <div className="bl-tripline">
+        <button type="button" className="bl-circle bl-back-circle" aria-label="Back to the route" onClick={onDone}>
           <Chevron />
-        </span>
-      </button>
-      {open && (
-        <div className="bl-parking-list">
-          {visible.map((o) => (
+        </button>
+        <h1 className="bl-parking-title">Park near {destName}</h1>
+        <button type="button" className="bl-go" onClick={onDone}>
+          Done
+        </button>
+      </div>
+      <div className="bl-picks" role="group" aria-label="Garages and lots">
+        {visible.map((o) => (
+          <div key={o.id} className={"bl-pick is-parking" + (chosen?.id === o.id ? " is-on" : "")}>
             <button
-              key={o.id}
               type="button"
-              className="bl-parking-row"
+              className="bl-pick-main"
               aria-pressed={chosen?.id === o.id}
-              onClick={() => pick(o)}
+              onClick={() => onChoose(chosen?.id === o.id ? null : o)}
             >
-              <span className="bl-way-name">
-                {o.name}
-                <small>{facts(o)}</small>
+              <span className="bl-pick-min">
+                <b>{o.walkMin}</b> min walk
               </span>
-              <span className="bl-parking-do">{chosen?.id === o.id ? "Chosen" : "Park here"}</span>
+              <span className="bl-pick-name">{o.name}</span>
             </button>
-          ))}
-          <div className="bl-actions">
-            {!all && options.length > SHOWN && (
-              <button type="button" className="bl-action" onClick={() => setAll(true)}>
-                Show {options.length - SHOWN} more
-              </button>
+            {o.paid === false ? (
+              <span className="bl-pick-cost">Free</span>
+            ) : (
+              <a className="bl-pick-price" href={pricesAt(o)} target="_blank" rel="noopener noreferrer">
+                Price
+              </a>
             )}
-            {chosen && (
-              <button type="button" className="bl-action" onClick={() => pick(null)}>
-                Go to the door instead
-              </button>
-            )}
-            <a
-              className="bl-action"
-              href={`https://spothero.com/search?latitude=${lat.toFixed(5)}&longitude=${lon.toFixed(5)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Prices and open spots on SpotHero
-            </a>
           </div>
-          <p className="bl-note">
-            {options.length
-              ? "Bestlane doesn't have live prices or space counts. Check hours before you go."
-              : "The parking list isn't loading right now."}
-          </p>
-        </div>
+        ))}
+      </div>
+      {options.length === 0 && (
+        <a className="bl-btn-primary" href={pricesAt(dest)} target="_blank" rel="noopener noreferrer">
+          Find parking on SpotHero
+        </a>
       )}
+      {visible.length < options.length && (
+        <button type="button" className="bl-action" onClick={() => setAll(true)}>
+          Show {options.length - visible.length} more
+        </button>
+      )}
+      {options.length > 0 && <p className="bl-note">Prices open in SpotHero.</p>}
     </section>
   );
 }

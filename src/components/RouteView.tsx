@@ -1,10 +1,12 @@
 "use client";
 
 import type { CommutePayload } from "@/app/api/commute/route";
-import type { ParkingOption } from "@/lib/parking";
+import { useState } from "react";
+import type { ParkingOption, ParkingPayload } from "@/lib/parking";
+import type { Pick } from "@/lib/picks";
 import { getMapsGoUrl } from "@/lib/saved-places";
-import { buildVerdict, choiceFor, chosenWay, laneOf, type Choice } from "@/lib/verdict";
-import ParkingPicker from "./ParkingPicker";
+import { buildVerdict, choiceFor, chosenWay, type Choice } from "@/lib/verdict";
+import { ParkingRow } from "./ParkingPicker";
 import WaysList from "./WaysList";
 import { Chevron, EditIcon, SwapIcon } from "./icons";
 
@@ -17,9 +19,12 @@ interface RouteViewProps {
   /** The option being shown on the map and broken down below. */
   choice: Choice;
   onChoose: (choice: Choice) => void;
+  /** The short list, which the map also shows. */
+  picks: Pick[];
   /** The garage directions should go to. Null means the destination itself. */
   parking: ParkingOption | null;
-  onParking: (option: ParkingOption | null) => void;
+  parkingList: ParkingPayload | null;
+  onOpenParking: () => void;
   onBack: () => void;
   onEdit: () => void;
   onSwap: () => void;
@@ -32,7 +37,8 @@ interface RouteViewProps {
 export default function RouteView(p: RouteViewProps) {
   const verdict = p.commute ? buildVerdict(p.commute) : null;
   const way = p.commute ? chosenWay(p.commute, p.choice) : null;
-  const lane = laneOf(way);
+  const chosen: Choice = way?.id ?? "metro";
+  const [more, setMore] = useState(false);
 
   return (
     <>
@@ -61,7 +67,6 @@ export default function RouteView(p: RouteViewProps) {
           <div className="bl-verdict-head">
             <div aria-live="polite">
               <h1>{verdict.title}</h1>
-              <p>{verdict.reason}</p>
             </div>
             <a
               className="bl-go"
@@ -73,53 +78,41 @@ export default function RouteView(p: RouteViewProps) {
               Go
             </a>
           </div>
-          <div className="bl-lanes" role="group" aria-label="Ways to get there">
-            {verdict.lanes.map((l) => (
+          <div className="bl-picks" role="group" aria-label="Ways to get there">
+            {p.picks.map((o) => (
               <button
-                key={l.key}
+                key={o.choice}
                 type="button"
-                className={
-                  "bl-lane" +
-                  (l.key === verdict.winner ? " is-best" : "") +
-                  (l.muted ? " is-muted" : "")
-                }
-                aria-pressed={lane === l.key}
-                disabled={l.min === null}
-                onClick={() => p.onChoose(choiceFor(p.commute!, l.key))}
+                className={"bl-pick bl-pick-main" + (o.choice === chosen ? " is-on" : "")}
+                aria-pressed={o.choice === chosen}
+                onClick={() => p.onChoose(o.choice)}
               >
-                <span className="bl-lane-name">{l.name}</span>
-                <strong>
-                  {l.min === null ? (
-                    "–"
-                  ) : (
-                    <>
-                      {l.min}
-                      <small> min</small>
-                    </>
-                  )}
-                </strong>
-                <span className="bl-lane-cost">{l.cost}</span>
+                <span className="bl-pick-min">
+                  <b>{o.min}</b> min
+                </span>
+                <span className="bl-pick-name">
+                  {o.title}
+                  {o.note && <small>{o.note}</small>}
+                </span>
+                <span className="bl-pick-cost">{o.cost}</span>
               </button>
             ))}
           </div>
-          {p.commute.express.note && <p className="bl-note">{p.commute.express.note}</p>}
-          {way && (
-            <ParkingPicker
-              key={`${p.commute.to.lat},${p.commute.to.lon}`}
-              dest={p.commute.to}
-              destName={p.to}
-              driveMin={way.etaMin}
-              chosen={p.parking}
-              onChoose={p.onParking}
-            />
+          {way && <ParkingRow list={p.parkingList} chosen={p.parking} onOpen={p.onOpenParking} />}
+          <button type="button" className="bl-action" aria-expanded={more} onClick={() => setMore(!more)}>
+            {more ? "Hide details" : `Details and all ${p.commute.ways.length + 1} ways`}
+          </button>
+          {more && (
+            <>
+              {p.commute.express.note && <p className="bl-note">{p.commute.express.note}</p>}
+              <WaysList
+                commute={p.commute}
+                best={choiceFor(p.commute, verdict.winner)}
+                chosen={chosen}
+                onChoose={p.onChoose}
+              />
+            </>
           )}
-          <WaysList
-            key={`${p.from}>${p.to}`}
-            commute={p.commute}
-            best={choiceFor(p.commute, verdict.winner)}
-            chosen={way?.id ?? "metro"}
-            onChoose={p.onChoose}
-          />
           <footer className="bl-foot">
             <span>Updated {p.commute.updatedAtET}</span>
             <span className="bl-actions">
@@ -154,12 +147,13 @@ export default function RouteView(p: RouteViewProps) {
               <p>Checking tolls, traffic, and Metro</p>
             </div>
           </div>
-          <div className="bl-lanes">
-            {["Express", "Free lanes", "Metro"].map((n) => (
-              <div key={n} className="bl-lane">
-                <span className="bl-lane-name">{n}</span>
-                <strong>–</strong>
-                <span className="bl-lane-cost">&nbsp;</span>
+          <div className="bl-picks">
+            {[0, 1, 2].map((n) => (
+              <div key={n} className="bl-pick bl-pick-main">
+                <span className="bl-pick-min">
+                  <b>–</b> min
+                </span>
+                <span className="bl-pick-name">&nbsp;</span>
               </div>
             ))}
           </div>

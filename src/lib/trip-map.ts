@@ -5,11 +5,11 @@ import { VIVID_LINE_COLOR } from "@/lib/train-model";
 import { LINE_ORDER, type LineCode, type Network } from "@/lib/types";
 
 type Coord = [number, number];
-export type TripKind = "drive" | "toll" | "walk" | "rail";
+export type TripKind = "drive" | "toll" | "walk" | "rail" | "alt";
 
 export interface TripFeature {
   type: "Feature";
-  properties: { kind: TripKind; color: string };
+  properties: { kind: TripKind; color: string; choice?: string };
   geometry: { type: "LineString"; coordinates: Coord[] };
 }
 
@@ -74,7 +74,7 @@ function railLegs(c: CommutePayload, net: Network): TripFeature[] {
 }
 
 /** Everything the map draws for a trip: the one way to drive being looked at, or Metro when `way` is null. */
-export function tripFeatures(c: CommutePayload, way: DriveWay | null, net: Network | null, parking: { lat: number; lon: number } | null = null): TripFeature[] {
+export function tripFeatures(c: CommutePayload, way: DriveWay | null, net: Network | null, parking: { lat: number; lon: number } | null = null, others: DriveWay[] = []): TripFeature[] {
   if (!way) {
     const { accessCoords, egressCoords, accessMode } = c.metro;
     return [
@@ -84,5 +84,10 @@ export function tripFeatures(c: CommutePayload, way: DriveWay | null, net: Netwo
     ];
   }
   const walk = parking ? [line("walk", [[parking.lon, parking.lat], [c.to.lon, c.to.lat]])] : [];
-  return [...walk, line("drive", way.routeCoords), ...way.tollCoords.map((r) => line("toll", r, "#ffffff"))];
+  // The options not chosen sit underneath, and can be tapped
+  const alts = others.map((o) => {
+    const f = line("alt", o.routeCoords);
+    return { ...f, properties: { ...f.properties, choice: o.id } };
+  });
+  return [...alts, ...walk, line("drive", way.routeCoords), ...way.tollCoords.map((r) => line("toll", r, "#ffffff"))];
 }

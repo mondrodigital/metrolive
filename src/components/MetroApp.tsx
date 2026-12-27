@@ -1,6 +1,9 @@
 "use client";
 
 import type { ParkingOption } from "@/lib/parking";
+import { labelSpots, pickWays } from "@/lib/picks";
+import ParkingPicker from "./ParkingPicker";
+import { useParking } from "./useParking";
 import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { Map as MapLibreMap, MercatorCoordinate } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
@@ -317,6 +320,10 @@ export default function MetroApp() {
   const choiceRef = useRef<Choice>("metro");
   const way = useMemo(() => (commuteData ? chosenWay(commuteData, choice) : null), [commuteData, choice]);
   const lane = laneOf(way);
+  const picks = useMemo(() => (commuteData ? pickWays(commuteData, choice) : []), [commuteData, choice]);
+  const others = useMemo(() => picks.flatMap((p) => (p.way && p.way !== way ? [p.way] : [])), [picks, way]);
+  const parkingList = useParking(commuteData ? commuteData.to : null);
+  const [parkingOpen, setParkingOpen] = useState(false);
   const [usedRoutes, setUsedRoutes] = useState<UsedRoute[]>([]);
   const [routeData, setRouteData] = useState<Record<string, CommutePayload | null>>({});
   const [showAllRoutes, setShowAllRoutes] = useState(false);
@@ -734,9 +741,10 @@ export default function MetroApp() {
   function frameRoute(data: CommutePayload | null) {
     const map = mapRef.current;
     if (!map || !data) return;
-    const coords = tripFeatures(data, chosenWay(data, choiceRef.current), networkRef.current).flatMap(
-      (f) => f.geometry.coordinates
-    );
+    const at = chosenWay(data, choiceRef.current);
+    // Driving frames every option on the map, so tapping between them doesn't move it
+    const alts = at ? pickWays(data, choiceRef.current).flatMap((p) => p.way ?? []) : [];
+    const coords = tripFeatures(data, at, networkRef.current, null, alts).flatMap((f) => f.geometry.coordinates);
     const bounds = new maplibregl.LngLatBounds();
     for (const c of [...coords, [data.from.lon, data.from.lat], [data.to.lon, data.to.lat]]) {
       bounds.extend(c as [number, number]);
@@ -750,9 +758,29 @@ export default function MetroApp() {
     });
   }
 
+  /** Moves in on the destination and its garages. */
+  function openParking() {
+    const map = mapRef.current;
+    setParkingOpen(true);
+    document.querySelector(".bl-body")?.scrollTo(0, 0);
+    showRoads();
+    if (!map || !commuteData) return;
+    const bounds = new maplibregl.LngLatBounds();
+    bounds.extend([commuteData.to.lon, commuteData.to.lat]);
+    for (const o of parkingList?.options.slice(0, 8) ?? []) bounds.extend([o.lon, o.lat]);
+    const pad = padded(44);
+    map.fitBounds(bounds, { padding: { ...pad, bottom: pad.bottom + 24 }, pitch: 30, maxZoom: 16.4, duration: 950 });
+  }
+
+  function closeParking() {
+    setParkingOpen(false);
+    frameRoute(commuteData);
+  }
+
   function startTrip(from: TripPoint, to: TripPoint) {
     const next = { from, to };
     setParking(null);
+    setParkingOpen(false);
     tripRef.current = next;
     setTrip(next);
     // Show the last answer for this route right away, then update it
@@ -799,6 +827,7 @@ export default function MetroApp() {
 
   /** Back to the tab's own screen, with the map that goes with it. */
   function openTab(next: Tab) {
+    setParkingOpen(false);
     closeTrip();
     setPlaceForm(null);
     setPlacePrefill(undefined);
@@ -1027,6 +1056,9 @@ export default function MetroApp() {
     const tollLayerIds = [
       "toll-corridors-casing",
       "toll-corridors-core",
+      "commute-route-alt-casing",
+      "commute-route-alt",
+      "commute-route-alt-hit",
       "commute-route-casing",
       "commute-route-line",
       "commute-route-walk",
@@ -1086,7 +1118,7 @@ export default function MetroApp() {
     if (routeSrc) {
       routeSrc.setData({
         type: "FeatureCollection",
-        features: commuteData ? tripFeatures(commuteData, way, networkRef.current, parking) : [],
+        features: commuteData ? tripFeatures(commuteData, way, networkRef.current, parking, parkingOpen || !way ? [] : others) : [],
       });
     }
 
@@ -1112,7 +1144,7 @@ export default function MetroApp() {
                     properties: { color: "#ffffff", stroke: "#10151d" },
                     geometry: { type: "Point" as const, coordinates: [st.lon, st.lat] },
                   }))
-                : parking
+                : parking && parkingOpen
                 ? [
                     {
                       type: "Feature" as const,
@@ -1125,7 +1157,7 @@ export default function MetroApp() {
           : [],
       });
     }
-  }, [ready, mapLayer, tollsData, commuteData, dirGroup, way, lane, parking]);
+  }, [ready, mapLayer, tollsData, commuteData, dirGroup, way, lane, parking, others, parkingOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1210,6 +1242,16 @@ export default function MetroApp() {
         if (orbitRef.current) setOrbiting(false);
       });
       map.on("click", (event) => {
+        const alt =
+          mapLayerRef.current === "roads"
+            ? map.queryRenderedFeatures(event.point, { layers: ["commute-route-alt-hit"] })[0]
+            : undefined;
+        if (alt) {
+          const next = String(alt.properties.choice);
+          setChoice(next);
+          choiceRef.current = next;
+          return;
+        }
         const hit = pickTrain(map, event.point.x, event.point.y);
         if (hit) {
           setOrbiting(false);
@@ -2076,6 +2118,34 @@ export default function MetroApp() {
       "interpolate", ["linear"], ["zoom"], 9, 4.5 + extra, 13, 7.5 + extra,
     ];
     const routeLayout = { "line-cap": "round", "line-join": "round", visibility: "none" } as const;
+    const altWidth = (extra: number): maplibregl.ExpressionSpecification => [
+      "interpolate", ["linear"], ["zoom"], 9, 3.5 + extra, 13, 6 + extra,
+    ];
+    map.addLayer({
+      id: "commute-route-alt-casing",
+      type: "line",
+      source: "commute-route",
+      filter: ["==", ["get", "kind"], "alt"],
+      layout: routeLayout,
+      paint: { "line-color": "#2f3b4d", "line-width": altWidth(2.5) },
+    });
+    map.addLayer({
+      id: "commute-route-alt",
+      type: "line",
+      source: "commute-route",
+      filter: ["==", ["get", "kind"], "alt"],
+      layout: routeLayout,
+      paint: { "line-color": "#b9cdec", "line-width": altWidth(0) },
+    });
+    // Wide and invisible, so a thumb can hit the line
+    map.addLayer({
+      id: "commute-route-alt-hit",
+      type: "line",
+      source: "commute-route",
+      filter: ["==", ["get", "kind"], "alt"],
+      layout: routeLayout,
+      paint: { "line-color": "#000000", "line-width": 26, "line-opacity": 0 },
+    });
     map.addLayer({
       id: "commute-route-casing",
       type: "line",
@@ -2862,31 +2932,66 @@ export default function MetroApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, mapLayer, commuteData, tollsData, trafficData, dirGroup, zoom, tick]);
 
-  const tollPath = useMemo(
-    () => (way?.tollCoords ?? []).reduce<[number, number][]>((a, b) => (b.length > a.length ? b : a), []),
-    [way]
-  );
+  const mapWays = useMemo(() => {
+    const drawn = way ? picks.flatMap((p) => (p.way ? [p] : [])) : [];
+    const spots = labelSpots(drawn.map((p) => p.way!));
+    return drawn.map((p) => ({ ...p, spots: spots.get(p.way!.id) ?? [] }));
+  }, [picks, way]);
 
-  // The route's single price tag, placed along the toll stretch where it clears both place names
-  const tollTag = useMemo(() => {
+  // A time and price on each option's line. Tapping one chooses it.
+  const wayTags = useMemo(() => {
     const map = mapRef.current;
-    const toll = way?.toll;
-    if (!map || !ready || mapLayer !== "roads" || lane !== "express" || !commuteData) return null;
-    if (toll === null || toll === undefined || tollPath.length < 2) return null;
+    if (!map || !ready || mapLayer !== "roads" || parkingOpen || !commuteData) return [];
     const inset = mapInsets();
     const w = map.getCanvas().clientWidth;
     const h = map.getCanvas().clientHeight;
-    const ends = [commuteData.from, commuteData.to].map((q) => map.project([q.lon, q.lat]));
-    for (const t of [0.5, 0.35, 0.65, 0.2, 0.8]) {
-      const q = map.project(tollPath[Math.floor(t * (tollPath.length - 1))]);
-      const y = q.y + 24;
-      if (q.x < inset.left + 60 || q.x > w - 60 || y < inset.top || y > h - inset.bottom) continue;
-      if (ends.some((e) => Math.abs(e.x - q.x) < 120 && Math.abs(e.y - 28 - y) < 34)) continue;
-      return { x: q.x, y, text: toll === 0 ? "Express, free" : `Express, $${toll.toFixed(2)}` };
-    }
-    return null;
+    const HALF = 50;
+    const taken = [commuteData.from, commuteData.to].map((q) => {
+      const e = map.project([q.lon, q.lat]);
+      return { x: e.x, y: e.y - 20, tall: 40 };
+    });
+    // The chosen one gets the first claim on space
+    const order = [...mapWays].sort((a, b) => Number(b.choice === choice) - Number(a.choice === choice));
+    return order.flatMap((p) => {
+      // On the line if it fits, otherwise just above or below it
+      const tries = [0, -26, 26].flatMap((dy) => p.spots.map((spot) => ({ spot, dy })));
+      for (const { spot, dy } of tries) {
+        const at = map.project(spot);
+        const q = { x: at.x, y: at.y + dy };
+        if (q.x < inset.left + HALF || q.x > w - HALF - 12 || q.y < inset.top + 22 || q.y > h - inset.bottom - 26) continue;
+        // Keep clear of the map buttons in the top corner on phones
+        if (w <= 680 && q.x > w - HALF - 62 && q.y < 140) continue;
+        if (taken.some((t) => Math.abs(t.x - q.x) < HALF * 2 && Math.abs(t.y - q.y) < t.tall)) continue;
+        taken.push({ x: q.x, y: q.y, tall: 36 });
+        return [{ id: p.choice, x: q.x, y: q.y, min: p.min, cost: p.cost, title: p.title }];
+      }
+      return [];
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, mapLayer, lane, way, commuteData, tollPath, zoom, tick]);
+  }, [ready, mapLayer, parkingOpen, commuteData, mapWays, choice, zoom, tick]);
+
+  const parkingPins = useMemo(() => {
+    const map = mapRef.current;
+    if (!map || !ready || mapLayer !== "roads" || !commuteData || lane === "metro") return [];
+    // Zoomed out, a garage sits on top of the destination, so its pin would only be in the way
+    const door = map.project([commuteData.to.lon, commuteData.to.lat]);
+    const apart = (o: ParkingOption) => {
+      const q = map.project([o.lon, o.lat]);
+      return Math.hypot(q.x - door.x, q.y - door.y) > 50;
+    };
+    const list = parkingOpen ? parkingList?.options ?? [] : parking && apart(parking) ? [parking] : [];
+    const placed: Array<{ x: number; y: number }> = [];
+    // Chosen first, then closest: they keep the full label when pins crowd together
+    return [...list]
+      .sort((a, b) => Number(b.id === parking?.id) - Number(a.id === parking?.id))
+      .map((o) => {
+        const q = map.project([o.lon, o.lat]);
+        const small = placed.some((t) => Math.abs(t.x - q.x) < 74 && Math.abs(t.y - q.y) < 38);
+        placed.push({ x: q.x, y: q.y });
+        return { o, x: q.x, y: q.y, small };
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, mapLayer, parkingOpen, parkingList, parking, commuteData, lane, zoom, tick]);
 
   const affectedLines = useMemo(() => {
     const set = new Set<LineCode>();
@@ -3037,7 +3142,16 @@ export default function MetroApp() {
         onAddPlace={() => openPlaceForm(savedPlaces.home ? "new" : "home")}
         mini={mini}
       >
-        {panelView === "route" ? (
+        {panelView === "route" && parkingOpen && commuteData ? (
+          <ParkingPicker
+            dest={commuteData.to}
+            destName={placeName(commuteData.to)}
+            list={parkingList}
+            chosen={parking}
+            onChoose={setParking}
+            onDone={closeParking}
+          />
+        ) : panelView === "route" ? (
             <RouteView
               from={placeName(commuteData?.from ?? trip.from)}
               to={placeName(commuteData?.to ?? trip.to)}
@@ -3045,11 +3159,10 @@ export default function MetroApp() {
               loading={commuteLoading}
               failed={commuteError !== null}
               choice={choice}
+              picks={picks}
               parking={parking}
-              onParking={(o) => {
-                setParking(o);
-                showRoads();
-              }}
+              parkingList={parkingList}
+              onOpenParking={openParking}
               onBack={() => openTab("routes")}
               onChoose={(c) => {
                 showRoads();
@@ -3276,13 +3389,36 @@ export default function MetroApp() {
         );
       })}
 
-      {tollTag && (
-        <div className="bl-toll-tag" style={{ left: tollTag.x, top: tollTag.y }}>
-          {tollTag.text}
-        </div>
-      )}
+      {wayTags.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          className={"bl-way-tag" + (t.id === choice ? " is-on" : "")}
+          style={{ left: t.x, top: t.y }}
+          aria-pressed={t.id === choice}
+          aria-label={`${t.title}, ${t.min} minutes, ${t.cost}`}
+          onClick={() => choose(t.id)}
+        >
+          <b>{t.min} min</b> {t.cost}
+        </button>
+      ))}
 
-      {mapLayer === "roads" && visibleIncidentPins.map(({ incident, x, y }) => (
+      {parkingPins.map(({ o, x, y, small }) => (
+        <button
+          key={o.id}
+          type="button"
+          className={"bl-park-pin" + (o.id === parking?.id ? " is-on" : "") + (small ? " is-small" : "")}
+          style={{ left: x, top: y }}
+          aria-pressed={o.id === parking?.id}
+          aria-label={`${o.name}, ${o.walkMin} minute walk`}
+          onClick={() => (parkingOpen ? setParking(o.id === parking?.id ? null : o) : openParking())}
+        >
+          <b>P</b>
+          {!small && <span>{o.walkMin} min</span>}
+        </button>
+      ))}
+
+      {mapLayer === "roads" && !parkingOpen && visibleIncidentPins.map(({ incident, x, y }) => (
         <button
           key={incident.id}
           type="button"
