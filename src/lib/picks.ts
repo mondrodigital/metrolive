@@ -1,5 +1,6 @@
 import type { CommutePayload } from "@/app/api/commute/route";
 import type { DriveWay } from "@/lib/drive-options";
+import { joinNames } from "@/lib/osrm";
 import { metersToPath, resample } from "@/lib/geo";
 import { buildVerdict, choiceFor, money, type Choice } from "@/lib/verdict";
 
@@ -32,7 +33,11 @@ export function pickWays(c: CommutePayload, chosen: Choice): Pick[] {
 
   const add = (w: DriveWay | undefined, title?: string) => {
     if (!w || picks.some((p) => p.choice === w.id)) return;
-    const road = w.segments.length ? `${w.via} Express` : w.via;
+    // Which lanes, and where to get on, since that's not where the regular lanes start
+    const lanes = w.segments.filter((x) => x.corridorId !== "i66-inside");
+    const road = lanes.length
+      ? `${joinNames([...new Set(lanes.map((x) => x.corridorName.split(" ")[0]))])} Express from ${lanes[0].entryLabel}`
+      : w.via;
     // With nothing special to say about it, the road itself is the name
     const plain = !title && !w.segments.length;
     const kind = w.note === "Regular lanes" ? null : w.note;

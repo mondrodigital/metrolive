@@ -2,6 +2,19 @@ import { simplify } from "@/lib/geo";
 
 type Coord = [number, number];
 
+/** A stretch driven in real Express Lanes, from the ramp on to the ramp off. */
+export interface ExpressStretch {
+  /** I-395 and I-95 are one set of lanes. */
+  road: "I-66" | "I-495" | "I-95";
+  from: Coord;
+  to: Coord;
+  miles: number;
+  /** Street and sign names where the driver gets on and off. */
+  onNames: string[];
+  offNames: string[];
+  coords: Coord[];
+}
+
 export interface DrivePath {
   coords: Coord[];
   miles: number;
@@ -13,6 +26,10 @@ export interface DrivePath {
   roads: Record<string, number>;
   /** A toll road on the path that Bestlane has no price for. */
   unpricedToll: string | null;
+  /** Minutes before rounding, when the service gives them. */
+  exactMinutes?: number;
+  /** Set only when the path uses the real Express Lanes and their ramps. */
+  express?: ExpressStretch[];
 }
 
 interface OsrmStep {

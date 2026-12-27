@@ -1,6 +1,6 @@
 import { bearing, cumulative, haversine, metersToPath, nearestDistOnPath, resample, samplePath, simplify } from "@/lib/geo";
-import { drivePaths, type DrivePath } from "@/lib/osrm";
-import { mixedPaths } from "@/lib/valhalla";
+import { drivePaths, type DrivePath, type ExpressStretch } from "@/lib/osrm";
+import { expressPaths, mixedPaths } from "@/lib/valhalla";
 import {
   CORRIDOR_GEOMETRY,
   GANTRIES_66_OUT,
@@ -52,6 +52,8 @@ export interface DriveWay {
   /** What to tell a maps app to steer clear of so it stays on this way. */
   avoid: Array<"tolls" | "highways">;
   incidents: TrafficIncident[];
+  /** The path gets on at an Express Lanes entrance, not from the regular lanes. */
+  ownRamp: boolean;
 }
 
 export interface DriveComparison {
@@ -167,6 +169,108 @@ const EXITS_66_OUT: Array<{ dir: Direction; lon: number; label: string }> = [
   { dir: "WB", lon: -77.614, label: "Gainesville" },
 ];
 
+/**
+ * Where the I-66 Express ramps really are, from the road map, matched to the operator's toll points.
+ * `price` is the longitude the toll rules use for that exit.
+ */
+const RAMPS_ON_66_OUT: Array<{ dir: Direction; id: number; at: Coord; label: string }> = [
+  { dir: "EB", id: 401, at: [-77.5966, 38.7993], label: "Gainesville" },
+  { dir: "EB", id: 402, at: [-77.5854, 38.7978], label: "University Blvd" },
+  { dir: "EB", id: 404, at: [-77.5337, 38.8003], label: "Sudley Rd" },
+  { dir: "EB", id: 405, at: [-77.4374, 38.8446], label: "Rt 28" },
+  { dir: "EB", id: 406, at: [-77.4311, 38.8448], label: "Rt 28" },
+  { dir: "EB", id: 408, at: [-77.403, 38.8518], label: "Stringfellow Rd" },
+  { dir: "EB", id: 409, at: [-77.3631, 38.8588], label: "Monument Dr" },
+  { dir: "EB", id: 410, at: [-77.3472, 38.862], label: "US-50" },
+  { dir: "EB", id: 411, at: [-77.3084, 38.8688], label: "Rt 123" },
+  { dir: "WB", id: 417, at: [-77.2146, 38.889], label: "I-495" },
+  { dir: "WB", id: 413, at: [-77.2212, 38.888], label: "I-495" },
+  { dir: "WB", id: 416, at: [-77.2201, 38.885], label: "I-495" },
+  { dir: "WB", id: 415, at: [-77.2217, 38.8818], label: "I-495" },
+  { dir: "WB", id: 418, at: [-77.2716, 38.8776], label: "Vaden Dr" },
+  { dir: "WB", id: 419, at: [-77.3086, 38.8688], label: "Rt 123" },
+];
+const RAMPS_OFF_66_OUT: Array<{ dir: Direction; lon: number; price: number; label: string }> = [
+  { dir: "EB", lon: -77.4124, price: -77.405, label: "Fairfax County Pkwy" },
+  { dir: "EB", lon: -77.3141, price: -77.3055, label: "Rt 123" },
+  { dir: "EB", lon: -77.2716, price: -77.269, label: "Vaden Dr" },
+  { dir: "EB", lon: -77.2245, price: -77.2245, label: "I-495" },
+  { dir: "WB", lon: -77.2716, price: -77.269, label: "Vaden Dr" },
+  { dir: "WB", lon: -77.3026, price: -77.3055, label: "Rt 123" },
+  { dir: "WB", lon: -77.3376, price: -77.36, label: "US-50" },
+  { dir: "WB", lon: -77.3572, price: -77.38, label: "Monument Dr" },
+  { dir: "WB", lon: -77.3949, price: -77.4015, label: "Stringfellow Rd" },
+  { dir: "WB", lon: -77.4074, price: -77.441, label: "Rt 28" },
+  { dir: "WB", lon: -77.4331, price: -77.441, label: "Rt 28" },
+  { dir: "WB", lon: -77.4989, price: -77.515, label: "Sudley Rd" },
+  { dir: "WB", lon: -77.5786, price: -77.575, label: "University Blvd" },
+  { dir: "WB", lon: -77.6, price: -77.614, label: "Gainesville" },
+];
+
+/** Route numbers and first words that tell one ramp from another. */
+const landmarks = (names: string[]) =>
+  new Set(
+    names.flatMap((n) =>
+      n.split("/").flatMap((part) => [
+        ...(part.match(/\b\d+\b/g) ?? []).filter((d) => !["95", "395", "495"].includes(d)),
+        ...(part.trim().match(/^[A-Z][a-z]{3,}/) ?? []).filter((w) => !["Route", "Interstate", "Near", "Express", "Capital"].includes(w)),
+      ])
+    )
+  );
+
+/** Prices a stretch by the ramps the driver really uses. */
+function priceStretch(s: ExpressStretch, raw: Raw): MatchedCorridorToll {
+  if (s.road === "I-66") {
+    const dir: Direction = s.to[0] > s.from[0] ? "EB" : "WB";
+    const on = closest(RAMPS_ON_66_OUT.filter((r) => r.dir === dir), (r) => haversine(r.at, s.from));
+    const off = closest(RAMPS_OFF_66_OUT.filter((r) => r.dir === dir), (r) => Math.abs(r.lon - s.to[0]));
+    // Not a ramp the toll rules cover, so don't guess at the price
+    const known = haversine(on.at, s.from) < 1500;
+    const price = known ? price66Out(on.id, off.price, raw.i66OutByGantry) : null;
+    return {
+      corridorId: "i66-outside",
+      corridorName: "I-66 Outside",
+      direction: dir,
+      entryLabel: known ? on.label : s.onNames[0] ?? "I-66",
+      exitLabel: off.label,
+      price,
+      status: price === null ? "unavailable" : "tolling",
+    };
+  }
+  const dir: Direction = s.to[1] > s.from[1] ? "NB" : "SB";
+  const ids: CorridorId[] = s.road === "I-495" ? ["i495"] : ["i395", "i95"];
+  const on = landmarks(s.onNames);
+  const off = landmarks(s.offNames);
+  // Signs settle which ramp it is when two are close together
+  const gap = (at: Coord, target: Coord, label: string, seen: Set<string>) =>
+    haversine(at, target) - ([...landmarks([label])].some((l) => seen.has(l)) ? 1500 : 0);
+  const { id, pair } = closest(
+    ids.flatMap((id) => OD_PAIRS[id]!.filter((p) => p.dir === dir[0]).map((pair) => ({ id, pair }))),
+    ({ pair: p }) =>
+      gap([p.entryLng, p.entryLat], s.from, p.entryLabel, on) + gap([p.exitLng, p.exitLat], s.to, p.exitLabel, off)
+  );
+  const c = CORRIDORS.find((x) => x.id === id)!;
+  const hit = raw.i495ByOd[pair.ods[0]];
+  const closed = hit?.status === "closed" || !directionOpen(c, dir, raw);
+  return {
+    corridorId: id,
+    corridorName: c.name,
+    direction: dir,
+    entryLabel: cleanLabel(pair.entryLabel),
+    exitLabel: cleanLabel(pair.exitLabel),
+    price: closed || !hit ? null : hit.price,
+    status: closed ? "closed" : hit ? "tolling" : "unavailable",
+  };
+}
+
+const LANES_OF: Record<CorridorId, ExpressStretch["road"] | null> = {
+  "i66-outside": "I-66",
+  "i66-inside": null,
+  i495: "I-495",
+  i395: "I-95",
+  i95: "I-95",
+};
+
 function closest<T>(items: T[], distance: (t: T) => number): T {
   return items.reduce((a, b) => (distance(b) < distance(a) ? b : a));
 }
@@ -278,6 +382,8 @@ interface Portion {
   from: number;
   to: number;
   miles: number;
+  /** The lanes themselves, when the path really drives in them. */
+  coords?: Coord[];
 }
 
 // Ramps between the regular and Express Lanes of I-66, from the operator's trip planner.
@@ -295,6 +401,24 @@ const SLIP_OFF_66_OUT = [
 
 /** A ramp that joins the regular lanes, not a cross street: "I-95 Near Dale Boulevard". */
 const isSlip = (label: string) => /^I-\d+.* Near /.test(label);
+
+/** True when the regular lanes really connect to the Express Lanes at both ends of a portion. */
+function crossesOver(run: Run, full: MatchedCorridorToll, p: Portion): boolean {
+  const { entryLabel, exitLabel } = p.segment;
+  const keepsOn = entryLabel === full.entryLabel;
+  const keepsOff = exitLabel === full.exitLabel;
+  if (run.corridor.id === "i66-outside") {
+    const eb = run.dir === "EB";
+    const on = !keepsOn || (eb ? run.entry[0] < -77.59 : run.entry[0] > -77.225);
+    const off = !keepsOff || (eb ? run.exit[0] > -77.235 : run.exit[0] < -77.6);
+    return on && off;
+  }
+  const pair = OD_PAIRS[run.corridor.id]!.find(
+    (o) => o.dir === run.dir[0] && cleanLabel(o.entryLabel) === entryLabel && cleanLabel(o.exitLabel) === exitLabel
+  );
+  const joins = (label: string) => isSlip(label) || /Express Lanes (Start|End)/.test(label);
+  return !!pair && (!keepsOn || joins(pair.entryLabel)) && (!keepsOff || joins(pair.exitLabel));
+}
 
 /** Shorter stretches of the same Express Lanes: get on late, get off early, or both. */
 function portions(run: Run, full: MatchedCorridorToll, points: Coord[], raw: Raw): Portion[] {
@@ -411,13 +535,16 @@ function guidePoints(points: Coord[], usual: DrivePath): Coord[] {
 /** Prices every sensible mix of Express and regular lanes along one path. */
 function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents: TrafficIncident[], peak: boolean): Evaluation {
   const points = resample(path.coords, STEP_M);
+  const stretches = (path.express ?? []).map((s) => ({ s, segment: priceStretch(s, raw) }));
   const priced = CORRIDORS.flatMap((c) => {
+    if (stretches.some(({ s }) => s.road === LANES_OF[c.id])) return [];
     const run = findRun(path, points, c);
     const segment = run && priceRun(run, path, raw);
     return run && segment ? [{ run, segment }] : [];
   });
   const open = priced.filter((p) => p.segment.status === "tolling" || p.segment.status === "unavailable");
-  const tollMiles = open.reduce((sum, p) => sum + p.run.miles, 0);
+  const tollMiles =
+    open.reduce((sum, p) => sum + p.run.miles, 0) + stretches.reduce((sum, { s }) => sum + s.miles, 0);
 
   const onPath = incidents
     .filter((i) => metersToPath([i.lon, i.lat], path.coords) < 800)
@@ -432,14 +559,32 @@ function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents:
     : 0;
 
   // For each corridor: stay in the regular lanes, pay for all of it, or pay for part of it
-  const choices = open.map(({ run, segment }) => {
+  const choices: Array<{ run: Run; perMile: number; picks: Array<Portion | null>; whole: Portion }> = open.map(({ run, segment }) => {
     const all: Portion = { segment, from: run.from, to: run.to, miles: run.miles };
     const perMile = 0.95 * heat((segment.price ?? 0) / Math.max(run.miles, 1), peak);
     // Every lane of I-66 Inside is tolled when tolls are on, so there is nothing to choose
     const picks: Array<Portion | null> =
-      segment.corridorId === "i66-inside" ? [all] : [null, all, ...portions(run, segment, points, raw)];
+      segment.corridorId === "i66-inside"
+        ? [all]
+        : // Lanes this path doesn't use: just the regular ones, or a crossover onto Express further along
+          path.express
+          ? [null]
+          : [null, ...[all, ...portions(run, segment, points, raw)].filter((p) => crossesOver(run, segment, p))];
     return { run, perMile, picks, whole: all };
   });
+  // Express Lanes this path really drives in, with any regular miles on the same road around them
+  for (const { s, segment } of stretches) {
+    const at = (p: Coord) => points.reduce((b, q, i) => (haversine(q, p) < haversine(points[b], p) ? i : b), 0);
+    const all: Portion = { segment, from: at(s.from), to: at(s.to), miles: s.miles, coords: s.coords };
+    const c = CORRIDORS.find((x) => x.id === segment.corridorId)!;
+    const run = findRun(path, points, c);
+    choices.push({
+      run: { ...(run ?? { corridor: c, dir: segment.direction, entry: s.from, exit: s.to, from: all.from, to: all.to }), miles: Math.max(run?.miles ?? 0, s.miles) },
+      perMile: 0.95 * heat((segment.price ?? 0) / Math.max(s.miles, 1), peak),
+      picks: [all],
+      whole: all,
+    });
+  }
   const mixes = choices.reduce<Array<Array<Portion | null>>>(
     (acc, c) => acc.flatMap((m) => c.picks.map((p) => [...m, p])),
     [[]]
@@ -458,11 +603,13 @@ function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents:
       : local > 0.35
       ? "Highway and back roads"
       : "Regular lanes";
-  const stops = usual ? guidePoints(points, usual) : [];
+  // On an Express path, one point just past the ramp puts a maps app in the right lanes
+  const ramp = path.express?.[0].coords;
+  const stops = ramp ? [resample(ramp, 250)[1] ?? ramp[0]] : usual ? guidePoints(points, usual) : [];
   const usesInside66 = priced.some((p) => p.segment.corridorId === "i66-inside");
 
   const ways = mixes.map((mix): DriveWay => {
-    const paid = mix.filter((p) => p !== null);
+    const paid = mix.filter((p) => p !== null).sort((a, b) => a.from - b.from);
     const inPaid = (i: number) => paid.some((p) => i >= p.from && i <= p.to);
     const laneMin = choices.reduce(
       (sum, c, k) => sum + Math.max(0, c.run.miles - (mix[k]?.miles ?? 0)) * c.perMile,
@@ -492,21 +639,24 @@ function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents:
         ...(paid.length ? priced.filter((p) => p.segment.status === "free-off-peak").map((p) => p.segment) : []),
       ],
       routeCoords: path.coords,
-      tollCoords: paid.map((p) => simplify(points.slice(p.from, p.to + 1), 12)),
+      tollCoords: paid.map((p) => simplify(p.coords ?? points.slice(p.from, p.to + 1), 12)),
       tollRoad: path.unpricedToll,
       stops,
       // Maps can treat I-66 inside the Beltway as a toll road even while it's free, so don't steer off it
       avoid:
         toll !== 0 || usesInside66 ? [] : interstate < 0.05 && local > 0.5 ? ["tolls", "highways"] : ["tolls"],
       incidents: hits,
+      ownRamp: !!path.express,
     };
   });
 
   const whole = mixes.findIndex((m) => m.every((p, k) => p === choices[k].whole));
+  // Lanes that are closed in this direction can't be driven at all
+  const shut = stretches.some((p) => p.segment.status === "closed");
   return {
-    ways: shortlist(dropWorse(ways, ways[whole])),
+    ways: shut ? [] : shortlist(dropWorse(ways, ways[whole])),
     covered: priced.map((p) => `${p.segment.corridorId} ${p.segment.direction}`),
-    closed: priced.some((p) => p.segment.status === "closed"),
+    closed: shut || priced.some((p) => p.segment.status === "closed"),
     freeInside: priced.some((p) => p.segment.status === "free-off-peak"),
   };
 }
@@ -596,6 +746,26 @@ function detours(from: Coord, to: Coord, raw: Raw, covered: Set<string>) {
   return found.sort((a, b) => a.cost - b.cost).slice(0, 2);
 }
 
+/** Points on the regular lanes of every road that has separate Express Lanes open this way. */
+function regularLanes(paths: DrivePath[], raw: Raw): Coord[] {
+  const out = new Map<string, Coord>();
+  for (const path of paths) {
+    const points = resample(path.coords, STEP_M);
+    for (const c of CORRIDORS) {
+      if (c.id === "i66-inside") continue;
+      const run = findRun(path, points, c);
+      if (!run || !directionOpen(c, run.dir, raw)) continue;
+      const index = (p: Coord) => path.coords.reduce((b, q, i) => (haversine(q, p) < haversine(path.coords[b], p) ? i : b), 0);
+      // Exact corners of the path, so each one sits on the road itself
+      for (const f of [0.3, 0.5, 0.7]) {
+        const p = path.coords[index(points[Math.round(run.from + (run.to - run.from) * f)])];
+        out.set(p.join(), p);
+      }
+    }
+  }
+  return [...out.values()].slice(0, 24);
+}
+
 /** Finds the ways to drive a trip and ranks them by time and price. */
 export async function compareDrives(
   from: Coord,
@@ -613,16 +783,39 @@ export async function compareDrives(
   };
   results.push(...main.map((p, i) => evaluate(p, i === 0 ? null : main[0], raw, incidents, peak)));
 
+  let expressDown = false;
   if (main.length) {
     const covered = new Set(results.flatMap((r) => r.covered));
-    // The back-road service allows one question a second
-    const pause = back.length ? new Promise((r) => setTimeout(r, 1000)) : Promise.resolve();
-    const [extra, mixed] = await Promise.all([
-      Promise.all(
-        detours(from, to, raw, covered).map((d) => drivePaths(from, to, { point: d.point, bearing: d.bearing }))
-      ),
-      pause.then(() => mixedPaths(from, to, 0.4)),
-    ]);
+    // The second service allows one question a second
+    const pause = () => new Promise((r) => setTimeout(r, 1050));
+    const askExpress = async (avoid: Coord[]) => {
+      const first = await expressPaths(from, to, avoid);
+      if (first) return first;
+      await pause();
+      return expressPaths(from, to, avoid);
+    };
+    const second = async (extra: Promise<DrivePath[][]>) => {
+      const regular = regularLanes(main, raw);
+      await pause();
+      let express = regular.length ? await askExpress(regular) : [];
+      await pause();
+      const mixed = await mixedPaths(from, to, 0.4);
+      if (express && !express.length) {
+        // The usual route misses the Express Lanes, so steer off it and off the regular lanes they run beside
+        const side = regularLanes((await extra).flat(), raw);
+        if (side.length) {
+          await pause();
+          const mid = main[0].coords[Math.floor(main[0].coords.length / 2)];
+          express = await askExpress([...side, mid]);
+        }
+      }
+      return { express, mixed };
+    };
+    const extras = Promise.all(
+      detours(from, to, raw, covered).map((d) => drivePaths(from, to, { point: d.point, bearing: d.bearing }))
+    );
+    const [extra, { express: lanes, mixed }] = await Promise.all([extras, second(extras)]);
+    expressDown = lanes === null;
     const fastest = Math.min(...main.map((p) => p.minutes));
     for (const p of extra.flat()) {
       if (p.minutes <= Math.max(fastest + 10, fastest * 1.3) && !paths.some((o) => sameRoad(p, o) && sameRoad(o, p))) {
@@ -630,12 +823,13 @@ export async function compareDrives(
       }
     }
     // The second service assumes quicker driving, so put its times on the first one's scale
-    const twin = mixed.flatMap((p) => main.filter((o) => sameRoad(p, o)).map((o) => o.minutes / p.minutes));
+    const twin = mixed.flatMap((p) => main.filter((o) => sameRoad(p, o)).map((o) => o.minutes / (p.exactMinutes ?? p.minutes)));
     const scale = Math.min(1.35, Math.max(1, twin[0] ?? 1.15));
-    for (const p of [...mixed, ...back]) {
-      const minutes = Math.round(p.minutes * scale);
+    for (const p of [...(lanes ?? []), ...mixed, ...back]) {
+      const minutes = Math.round((p.exactMinutes ?? p.minutes) * scale);
       if (minutes > Math.max(fastest + 15, fastest * 1.5)) continue;
-      if (paths.some((o) => sameRoad(p, o))) continue;
+      // Express Lanes run beside the regular ones, so only compare like with like
+      if (paths.some((o) => !!o.express === !!p.express && sameRoad(p, o))) continue;
       add({ ...p, minutes });
     }
   }
@@ -662,6 +856,10 @@ export async function compareDrives(
   }
 
   ways.sort((a, b) => score(a) - score(b));
+  // The same stretch of Express Lanes from its own ramp beats one worked out from the regular lanes
+  const paidFor = (w: DriveWay) => w.segments.map((x) => `${x.corridorId} ${x.entryLabel}>${x.exitLabel}`).join("|");
+  const real = new Set(ways.filter((w) => w.ownRamp).map(paidFor));
+  ways = ways.filter((w) => w.ownRamp || !isExpress(w) || !real.has(paidFor(w)));
   const ids = new Set<string>();
   ways = ways.filter((w) => !ids.has(w.id) && !!ids.add(w.id));
   const free = ways.filter(isFree).sort((a, b) => a.etaMin - b.etaMin)[0] ??
@@ -676,6 +874,8 @@ export async function compareDrives(
       expressNote = "The Express Lanes on this trip are closed in your direction right now.";
     } else if (results.some((r) => r.freeInside)) {
       expressNote = "I-66 inside the Beltway is free for everyone right now.";
+    } else if (expressDown) {
+      expressNote = "We couldn't check the Express Lanes just now. Try again in a minute.";
     }
   }
   // Paying to arrive later than a cheaper way is never worth a line in the list
