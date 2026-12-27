@@ -17,8 +17,21 @@ export interface TimedSection {
 export const MAX_TIMED = 5;
 const FRESH_MS = 5 * 60_000;
 const CACHE_MAX = 200;
-/** After a refusal (over the allowance, or a bad key), stop asking for a while. */
+/** After a refusal, stop asking for a while: longer for a bad key than for being too quick. */
 const REST_MS = 5 * 60_000;
+const BUSY_REST_MS = 20_000;
+/** Keeps under five a second even when several trips are open. */
+const GAP_MS = 230;
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let nextSlot = 0;
+
+/** Waits for a turn. Only a time is shared, since requests can't wait on each other. */
+async function takeTurn() {
+  const now = Date.now();
+  const at = Math.max(now, nextSlot);
+  nextSlot = at + GAP_MS;
+  if (at > now) await wait(at - now);
+}
 
 const cache = new Map<string, { at: number; sections: TimedSection[] | null }>();
 let restUntil = 0;
@@ -94,18 +107,32 @@ export async function timePath(
     computeTravelTimeFor: "all",
     routeRepresentation: "summaryOnly",
   });
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 5000);
+  const ask = async () => {
+    await takeTurn();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      return await fetch(
+        `https://api.tomtom.com/routing/1/calculateRoute/${spot(path[0])}:${spot(path[path.length - 1])}/json?${params}`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: ctrl.signal, cache: "no-store" }
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   try {
-    const r = await fetch(
-      `https://api.tomtom.com/routing/1/calculateRoute/${spot(path[0])}:${spot(path[path.length - 1])}/json?${params}`,
-      { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: ctrl.signal, cache: "no-store" }
-    );
+    let r = await ask();
+    if (r.status === 429) {
+      await r.body?.cancel();
+      await wait(900 + Math.random() * 500);
+      r = await ask();
+    }
     if (!r.ok) {
-      if (r.status === 401 || r.status === 403 || r.status === 429) restUntil = Date.now() + REST_MS;
+      if (r.status === 401 || r.status === 403) restUntil = Date.now() + REST_MS;
+      if (r.status === 429) restUntil = Date.now() + BUSY_REST_MS;
       // The address holds the key, so only the status is logged
       console.warn(`live traffic: ${r.status} ${(await r.text()).slice(0, 200).replaceAll(key, "[key]")}`);
-      return r.status < 500 ? keep(null) : null;
+      return r.status === 400 ? keep(null) : null;
     }
     const data = (await r.json()) as { routes?: Array<{ legs?: Leg[] }> };
     const legs = data.routes?.[0]?.legs ?? [];
@@ -138,7 +165,5 @@ export async function timePath(
     return keep(sections.some((s) => !Number.isFinite(s.now)) ? null : sections);
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
