@@ -17,6 +17,8 @@ Set `WMATA_API_KEY` in the server environment. The key stays on the server and i
 
 Get a key at https://developer.wmata.com/.
 
+Set `TOMTOM_API_KEY` for drive times in live traffic. It also stays on the server. Without it, drive times are estimates. Branch previews need their own copy of each key.
+
 ## Data
 
 - Track shapes, live trains, and station predictions from WMATA rail GTFS & API

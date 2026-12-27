@@ -55,7 +55,7 @@ export function WayDetail({ way, commute }: { way: DriveWay; commute: CommutePay
       <Row
         label="Traffic"
         note={`${way.miles} mi`}
-        value={way.delayMin > 0 ? `About +${way.delayMin} min` : "Normal"}
+        value={way.delayMin > 0 ? `${way.live ? "" : "About "}+${way.delayMin} min` : "Normal"}
       />
       {way.incidents.slice(0, 2).map((i) => (
         <Row key={i.id} label={i.type} note={i.location} value={i.route} />

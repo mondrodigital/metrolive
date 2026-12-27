@@ -178,7 +178,9 @@ export default function RouteView(p: RouteViewProps) {
             </>
           )}
           <footer className="bl-foot">
-            <span>Updated {p.commute.updatedAtET}</span>
+            <span>
+              {p.commute.freeLanes.delaySource === "live-traffic" ? "Live traffic" : "Estimated times"}, {p.commute.updatedAtET}
+            </span>
             <MoreMenu
               actions={[
                 ...(p.onSavePlace ? [{ label: "Save place", onSelect: p.onSavePlace }] : []),

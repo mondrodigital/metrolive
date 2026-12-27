@@ -44,7 +44,7 @@ export interface CommutePayload {
     etaMin: number;
     delayMin: number;
     delayNote: string;
-    delaySource: "vdot-incident-adjusted" | "estimated";
+    delaySource: "live-traffic" | "vdot-incident-adjusted" | "estimated";
     nearbyIncidents: TrafficIncident[];
   };
   metro: {
@@ -291,7 +291,8 @@ export async function GET(request: Request) {
     [toPlace.lon, toPlace.lat],
     tolls.raw!,
     traffic?.incidents ?? [],
-    peak.isAmPeak || peak.isPmPeak
+    peak.isAmPeak || peak.isPmPeak,
+    url.searchParams.get("brief") === "1"
   );
   const { express: exp, free } = drive;
   const totalToll = exp ? exp.toll : 0;
@@ -301,7 +302,7 @@ export async function GET(request: Request) {
   const timeSavedMin = Math.max(0, freeEtaMin - expressEtaMin);
   const delayMin = free.delayMin;
   const nearbyIncidents = free.incidents;
-  const delaySource = nearbyIncidents.length > 0 ? "vdot-incident-adjusted" : "estimated";
+  const delaySource = free.live ? "live-traffic" : nearbyIncidents.length > 0 ? "vdot-incident-adjusted" : "estimated";
 
   const dollarsPerMinSaved =
     totalToll !== null && totalToll > 0 && timeSavedMin > 0
@@ -502,7 +503,9 @@ export async function GET(request: Request) {
       etaMin: freeEtaMin,
       delayMin,
       delayNote:
-        nearbyIncidents.length > 0
+        free.live
+          ? `+${delayMin}m in live traffic`
+          : nearbyIncidents.length > 0
           ? `+${delayMin}m (live VDOT ${nearbyIncidents.length} incident${nearbyIncidents.length > 1 ? "s" : ""})`
           : delayMin > 0
           ? `+${delayMin}m est. traffic delay`

@@ -1,5 +1,6 @@
 import { bearing, cumulative, haversine, metersToPath, nearestPoint, resample, samplePath, simplify } from "@/lib/geo";
 import { drivePaths, type DrivePath, type ExpressStretch } from "@/lib/osrm";
+import { MAX_TIMED, timePath, type TimedSection } from "@/lib/live-times";
 import { expressPaths, mixedPaths } from "@/lib/valhalla";
 import {
   CORRIDOR_GEOMETRY,
@@ -55,6 +56,8 @@ export interface DriveWay {
   incidents: TrafficIncident[];
   /** The path gets on at an Express Lanes entrance, not from the regular lanes. */
   ownRamp: boolean;
+  /** The time comes from live traffic, not an estimate. */
+  live: boolean;
 }
 
 export interface DriveComparison {
@@ -519,6 +522,8 @@ interface Evaluation {
   covered: string[];
   closed: boolean;
   freeInside: boolean;
+  /** Meters along the path where Express Lanes could start or end. */
+  breaks: number[];
 }
 
 /**
@@ -546,7 +551,14 @@ function guidePoints(points: Coord[], usual: DrivePath): Coord[] {
 }
 
 /** Prices every sensible mix of Express and regular lanes along one path. */
-function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents: TrafficIncident[], peak: boolean): Evaluation {
+function evaluate(
+  path: DrivePath,
+  usual: DrivePath | null,
+  raw: Raw,
+  incidents: TrafficIncident[],
+  peak: boolean,
+  timed: TimedSection[] | null = null
+): Evaluation {
   const points = every(path.coords, STEP_M);
   const stretches = (path.express ?? []).map((s) => ({ s, segment: priceStretch(s, raw) }));
   const priced = CORRIDORS.flatMap((c) => {
@@ -629,8 +641,23 @@ function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents:
       0
     );
     const hits = onPath.filter((o) => !inPaid(o.at)).map((o) => o.incident);
-    const delayMin =
+    let clearMin = path.minutes;
+    let delayMin =
       localMin + Math.round(laneMin) + Math.min(18, hits.reduce((sum, i) => sum + incidentCost(i), 0));
+    if (timed) {
+      // Express Lanes are priced to keep moving, and the traffic beside them isn't theirs
+      const moving = (s: TimedSection) =>
+        paid.some(
+          (p) =>
+            p.segment.corridorId !== "i66-inside" &&
+            (s.from + s.to) / 2 > p.from * STEP_M &&
+            (s.from + s.to) / 2 < p.to * STEP_M
+        );
+      const seconds = timed.reduce((sum, s) => sum + (moving(s) ? s.clear : s.now), 0);
+      clearMin = timed.reduce((sum, s) => sum + s.clear, 0) / 60;
+      delayMin = Math.max(0, Math.round(seconds / 60 - clearMin));
+      clearMin = Math.round(seconds / 60) - delayMin;
+    }
     const toll = path.unpricedToll || paid.some((p) => p.segment.price === null)
       ? null
       : Number(paid.reduce((sum, p) => sum + p.segment.price!, 0).toFixed(2));
@@ -643,7 +670,7 @@ function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents:
           ? `Uses the ${path.unpricedToll}`
           : plain
         : `Express Lanes, ${paid.map((p) => `${rampName(p.segment.entryLabel)} to ${rampName(p.segment.exitLabel)}`).join(" and ")}`,
-      etaMin: path.minutes + delayMin,
+      etaMin: Math.max(1, clearMin + delayMin),
       toll,
       miles: Number(path.miles.toFixed(1)),
       delayMin,
@@ -660,6 +687,7 @@ function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents:
         toll !== 0 || usesInside66 ? [] : interstate < 0.05 && local > 0.5 ? ["tolls", "highways"] : ["tolls"],
       incidents: hits,
       ownRamp: !!path.express,
+      live: !!timed,
     };
   });
 
@@ -671,6 +699,13 @@ function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents:
     covered: priced.map((p) => `${p.segment.corridorId} ${p.segment.direction}`),
     closed: shut || priced.some((p) => p.segment.status === "closed"),
     freeInside: priced.some((p) => p.segment.status === "free-off-peak"),
+    breaks: [
+      ...new Set(
+        choices.flatMap((c) =>
+          c.picks.flatMap((p) => (p && p.segment.corridorId !== "i66-inside" ? [p.from * STEP_M, p.to * STEP_M] : []))
+        )
+      ),
+    ],
   };
 }
 
@@ -778,13 +813,58 @@ function regularLanes(paths: DrivePath[], raw: Raw): Coord[] {
   return [...out.values()].slice(0, 24);
 }
 
+/**
+ * Swaps the estimated times for live ones on the paths that matter most, and leaves out the rest,
+ * since an estimate can look quicker than a live time. Changes nothing without live traffic.
+ */
+async function useLiveTimes(
+  paths: DrivePath[],
+  results: Evaluation[],
+  raw: Raw,
+  incidents: TrafficIncident[],
+  peak: boolean,
+  limit: number
+) {
+  const best = (i: number, test: (w: DriveWay) => boolean = () => true) =>
+    Math.min(...results[i].ways.filter(test).map(score));
+  const rank = (test?: (w: DriveWay) => boolean) =>
+    paths.map((_, i) => i).filter((i) => best(i, test) < Infinity).sort((a, b) => best(a, test) - best(b, test));
+  // The best free way and the best Express way always make the cut
+  const picked = [...new Set([rank((w) => w.toll === 0)[0], rank(isExpress)[0], ...rank()])]
+    .filter((i) => i !== undefined)
+    .slice(0, limit);
+  const timed = await Promise.all(picked.map((i) => timePath(paths[i].coords, results[i].breaks)));
+
+  const live = new Map<number, Evaluation>();
+  picked.forEach((i, k) => {
+    const t = timed[k];
+    if (t) live.set(i, evaluate(paths[i], i === 0 ? null : paths[0], raw, incidents, peak, t));
+  });
+  const free = (r: Evaluation | undefined) => r?.ways.find((w) => w.toll === 0);
+  const anchor = [...live.keys()].find((i) => free(live.get(i)));
+  // Without a live free way to compare against, estimates all round are fairer
+  if (!live.size || (anchor === undefined && results.some(free))) return;
+
+  const hasExpress = [...live.values()].some((r) => r.ways.some(isExpress));
+  const clear = (w: DriveWay) => w.etaMin - w.delayMin;
+  const scale = anchor === undefined ? 1 : clear(free(live.get(anchor))!) / Math.max(1, clear(free(results[anchor])!));
+  results.forEach((r, i) => {
+    if (live.has(i)) results[i] = live.get(i)!;
+    // Express Lanes keep moving, so an estimate still holds up if theirs couldn't be timed
+    else if (!hasExpress) r.ways = r.ways.filter(isExpress).map((w) => ({ ...w, etaMin: Math.max(1, Math.round(w.etaMin * scale)) }));
+    else r.ways = [];
+  });
+}
+
 /** Finds the ways to drive a trip and ranks them by time and price. */
 export async function compareDrives(
   from: Coord,
   to: Coord,
   raw: Raw,
   incidents: TrafficIncident[],
-  peak: boolean
+  peak: boolean,
+  /** Only the free and Express answers are needed, so time just those. */
+  brief = false
 ): Promise<DriveComparison> {
   const [main, back] = await Promise.all([drivePaths(from, to), mixedPaths(from, to, 0)]);
   const paths = [...main];
@@ -846,13 +926,14 @@ export async function compareDrives(
     }
   }
 
-  let ways = results.flatMap((r) => r.ways);
   const isFree = (w: DriveWay) => w.toll === 0;
   // Every lane of I-66 Inside is tolled at rush hour, so look for a way around it on US-50
-  if (ways.length && !ways.some(isFree)) {
+  if (results.some((r) => r.ways.length) && !results.some((r) => r.ways.some(isFree))) {
     const around = await drivePaths(from, to, { point: [-77.1405, 38.869] });
-    ways.push(...around.flatMap((p) => evaluate(p, main[0] ?? null, raw, incidents, peak).ways));
+    around.forEach(add);
   }
+  await useLiveTimes(paths, results, raw, incidents, peak, brief ? 2 : MAX_TIMED);
+  let ways = results.flatMap((r) => r.ways);
 
   if (!ways.length) {
     const miles = (haversine(from, to) / MILE) * 1.25;

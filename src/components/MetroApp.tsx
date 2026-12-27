@@ -206,8 +206,9 @@ const POPULAR_ROUTES: RankedRoute[] = (
 /** How many routes the home screen checks and shows before "Show more". */
 const HOME_ROUTES = 4;
 
-async function getCommute(from: TripPoint, to: TripPoint): Promise<CommutePayload> {
+async function getCommute(from: TripPoint, to: TripPoint, brief = false): Promise<CommutePayload> {
   const qs = new URLSearchParams({ from: from.label, to: to.label });
+  if (brief) qs.set("brief", "1");
   if (from.lat !== undefined && from.lon !== undefined) {
     qs.set("fromLat", String(from.lat));
     qs.set("fromLon", String(from.lon));
@@ -927,7 +928,7 @@ export default function MetroApp() {
         if (!live || document.hidden) return;
         if (Date.now() - (routeAgeRef.current[r.id] ?? 0) < 110_000) continue;
         try {
-          const data = await getCommute(r.from, r.to);
+          const data = await getCommute(r.from, r.to, true);
           routeAgeRef.current[r.id] = Date.now();
           if (live) setRouteData((prev) => ({ ...prev, [r.id]: data }));
         } catch {
@@ -3934,7 +3935,7 @@ export default function MetroApp() {
                 : "Simulated mode is active while WMATA rail service is closed or unavailable. Trains follow real track geometry and station stops."}
             </p>
             <p>
-              Data: WMATA, VDOT, OpenStreetMap, OpenFreeMap. Not affiliated with
+              Data: WMATA, VDOT, TomTom, OpenStreetMap, OpenFreeMap. Not affiliated with
               WMATA or VDOT.
             </p>
             <button className="close-btn" onClick={() => setInfoOpen(false)}>
