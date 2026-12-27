@@ -8,6 +8,7 @@ import {
   OD_495_PAIRS,
   OD_95_PAIRS,
   price66Out,
+  rampName,
   type CorridorId,
   type Od495Pair,
 } from "@/lib/toll-corridors";
@@ -386,17 +387,16 @@ interface Portion {
   coords?: Coord[];
 }
 
-// Ramps between the regular and Express Lanes of I-66, from the operator's trip planner.
-// Other entrances and exits only connect to cross streets.
+// The only places I-66 traffic can cross between the regular and Express Lanes, confirmed on the
+// road map. Every other ramp leads to or from a cross street.
 const SLIP_ON_66_OUT = [
-  { id: 404, dir: "EB", lon: -77.505, label: "Sudley Rd" },
-  { id: 405, dir: "EB", lon: -77.441, label: "Rt 28" },
-  { id: 412, dir: "EB", lon: -77.295, label: "Rt 123" },
+  { id: 404, dir: "EB", lon: -77.5337, label: "Sudley Rd" },
+  { id: 405, dir: "EB", lon: -77.4374, label: "Rt 28" },
+  { id: 423, dir: "WB", lon: -77.4243, label: "Rt 28" },
 ];
 const SLIP_OFF_66_OUT = [
-  { dir: "EB", lon: -77.405, label: "Fairfax County Pkwy" },
-  { dir: "WB", lon: -77.441, label: "Rt 28" },
-  { dir: "WB", lon: -77.515, label: "Sudley Rd" },
+  { dir: "WB", lon: -77.4331, label: "Rt 28" },
+  { dir: "WB", lon: -77.4989, label: "Sudley Rd" },
 ];
 
 /** A ramp that joins the regular lanes, not a cross street: "I-95 Near Dale Boulevard". */
@@ -629,7 +629,7 @@ function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents:
         ? path.unpricedToll
           ? `Uses the ${path.unpricedToll}`
           : plain
-        : `Express Lanes, ${paid.map((p) => `${p.segment.entryLabel} to ${p.segment.exitLabel}`).join(" and ")}`,
+        : `Express Lanes, ${paid.map((p) => `${rampName(p.segment.entryLabel)} to ${rampName(p.segment.exitLabel)}`).join(" and ")}`,
       etaMin: path.minutes + delayMin,
       toll,
       miles: Number(path.miles.toFixed(1)),

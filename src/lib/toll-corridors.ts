@@ -148,3 +148,6 @@ export function price66Out(
   }
   return Number(sum.toFixed(2));
 }
+
+/** "I-495 Near Braddock Road" becomes "Braddock Rd". */
+export const rampName = (label: string) => label.replace(/^I-\d+ Near /, "").replace(/ Road\b/g, " Rd");
