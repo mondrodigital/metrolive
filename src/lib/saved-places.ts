@@ -118,26 +118,28 @@ export function saveSavedPlaces(store: SavedPlacesStore): void {
 
 /**
  * Opens directions from where the person is now: Apple Maps on Apple devices, Google Maps elsewhere.
- * `stops` are points on a chosen route that keep the maps app on it.
+ * `stops` come before the destination, in order.
  */
 export function getMapsGoUrl(
   dest: { lat: number; lon: number },
-  mode: "drive" | "transit",
-  stops: Array<[number, number]> = []
+  mode: "driving" | "walking" | "transit",
+  stops: Array<{ lat: number; lon: number }> = [],
+  avoid: string[] = []
 ): string {
-  const at = (lat: number, lon: number) => `${lat.toFixed(5)},${lon.toFixed(5)}`;
+  const at = (p: { lat: number; lon: number }) => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`;
   const isApple = typeof navigator !== "undefined" && /iPhone|iPad|iPod|Macintosh/i.test(navigator.userAgent || "");
-  const via = stops.map(([lon, lat]) => at(lat, lon));
   if (isApple) {
-    const waypoints = via.map((v) => `&waypoint=${v}`).join("");
-    return `https://maps.apple.com/directions?destination=${at(dest.lat, dest.lon)}${waypoints}&mode=${
-      mode === "transit" ? "transit" : "driving"
-    }`;
+    return (
+      `https://maps.apple.com/directions?destination=${at(dest)}` +
+      stops.map((s) => `&waypoint=${at(s)}`).join("") +
+      `&mode=${mode}` +
+      (avoid.length ? `&avoid=${avoid.join(",")}` : "")
+    );
   }
   return (
-    `https://www.google.com/maps/dir/?api=1&destination=${at(dest.lat, dest.lon)}` +
-    (via.length ? `&waypoints=${via.join("%7C")}` : "") +
-    `&travelmode=${mode === "transit" ? "transit" : "driving"}`
+    `https://www.google.com/maps/dir/?api=1&destination=${at(dest)}` +
+    (stops.length ? `&waypoints=${stops.map(at).join("%7C")}` : "") +
+    `&travelmode=${mode}`
   );
 }
 

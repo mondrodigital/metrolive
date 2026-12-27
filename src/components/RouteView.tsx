@@ -70,10 +70,19 @@ export default function RouteView(p: RouteViewProps) {
             </div>
             <a
               className="bl-go"
-              href={way ? getMapsGoUrl(p.parking ?? p.commute.to, "drive", way.stops) : getMapsGoUrl(p.commute.to, "transit")}
+              href={
+                way
+                  ? getMapsGoUrl(
+                      p.commute.to,
+                      "driving",
+                      [...way.stops.map(([lon, lat]) => ({ lat, lon })), ...(p.parking ? [p.parking] : [])],
+                      way.avoid
+                    )
+                  : getMapsGoUrl(p.commute.to, "transit")
+              }
               target="_blank"
               rel="noopener noreferrer"
-              aria-label={way && p.parking ? `Start directions to ${p.parking.name}` : "Start directions in your maps app"}
+              aria-label={way && p.parking ? `Start directions to ${p.parking.name}, then ${p.to}` : "Start directions in your maps app"}
             >
               Go
             </a>
@@ -99,6 +108,16 @@ export default function RouteView(p: RouteViewProps) {
             ))}
           </div>
           {way && <ParkingRow list={p.parkingList} chosen={p.parking} onOpen={p.onOpenParking} />}
+          {way && p.parking && (
+            <a
+              className="bl-action"
+              href={getMapsGoUrl(p.commute.to, "walking")}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Parked? Walk to {p.to}
+            </a>
+          )}
           <button type="button" className="bl-action" aria-expanded={more} onClick={() => setMore(!more)}>
             {more ? "Hide details" : `Details and all ${p.commute.ways.length + 1} ways`}
           </button>

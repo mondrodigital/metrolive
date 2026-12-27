@@ -49,6 +49,8 @@ export interface DriveWay {
   tollRoad: string | null;
   /** Points that keep a maps app on this path. Empty for the way it would pick by itself. */
   stops: Coord[];
+  /** What to tell a maps app to steer clear of so it stays on this way. */
+  avoid: Array<"tolls" | "highways">;
   incidents: TrafficIncident[];
 }
 
@@ -382,8 +384,32 @@ interface Evaluation {
   freeInside: boolean;
 }
 
+/**
+ * The fewest points that keep a maps app on this path: the middle of each long stretch where it
+ * leaves the usual route. A maps app shows each one as a stop, so more would get in the way.
+ */
+function guidePoints(points: Coord[], usual: DrivePath): Coord[] {
+  const runs: Array<[number, number]> = [];
+  let start = -1;
+  points.forEach((p, i) => {
+    const away = metersToPath(p, usual.coords) > 250;
+    if (away && start < 0) start = i;
+    if (start >= 0 && (!away || i === points.length - 1)) {
+      runs.push([start, i]);
+      start = -1;
+    }
+  });
+  const longest = Math.max(0, ...runs.map(([a, b]) => b - a));
+  return runs
+    .filter(([a, b]) => b - a >= Math.max(8, longest * 0.4))
+    .sort((x, y) => y[1] - y[0] - (x[1] - x[0]))
+    .slice(0, 2)
+    .sort((x, y) => x[0] - y[0])
+    .map(([a, b]) => points[Math.round((a + b) / 2)]);
+}
+
 /** Prices every sensible mix of Express and regular lanes along one path. */
-function evaluate(path: DrivePath, isDefault: boolean, raw: Raw, incidents: TrafficIncident[], peak: boolean): Evaluation {
+function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents: TrafficIncident[], peak: boolean): Evaluation {
   const points = resample(path.coords, STEP_M);
   const priced = CORRIDORS.flatMap((c) => {
     const run = findRun(path, points, c);
@@ -432,8 +458,8 @@ function evaluate(path: DrivePath, isDefault: boolean, raw: Raw, incidents: Traf
       : local > 0.35
       ? "Highway and back roads"
       : "Regular lanes";
-  const pick = (t: number) => points[Math.floor(t * (points.length - 1))];
-  const stops = isDefault ? [] : [pick(0.35), pick(0.7)];
+  const stops = usual ? guidePoints(points, usual) : [];
+  const usesInside66 = priced.some((p) => p.segment.corridorId === "i66-inside");
 
   const ways = mixes.map((mix): DriveWay => {
     const paid = mix.filter((p) => p !== null);
@@ -469,6 +495,9 @@ function evaluate(path: DrivePath, isDefault: boolean, raw: Raw, incidents: Traf
       tollCoords: paid.map((p) => simplify(points.slice(p.from, p.to + 1), 12)),
       tollRoad: path.unpricedToll,
       stops,
+      // Maps can treat I-66 inside the Beltway as a toll road even while it's free, so don't steer off it
+      avoid:
+        toll !== 0 || usesInside66 ? [] : interstate < 0.05 && local > 0.5 ? ["tolls", "highways"] : ["tolls"],
       incidents: hits,
     };
   });
@@ -580,9 +609,9 @@ export async function compareDrives(
   const results: Evaluation[] = [];
   const add = (p: DrivePath) => {
     paths.push(p);
-    results.push(evaluate(p, false, raw, incidents, peak));
+    results.push(evaluate(p, main[0] ?? null, raw, incidents, peak));
   };
-  results.push(...main.map((p, i) => evaluate(p, i === 0, raw, incidents, peak)));
+  results.push(...main.map((p, i) => evaluate(p, i === 0 ? null : main[0], raw, incidents, peak)));
 
   if (main.length) {
     const covered = new Set(results.flatMap((r) => r.covered));
@@ -616,7 +645,7 @@ export async function compareDrives(
   // Every lane of I-66 Inside is tolled at rush hour, so look for a way around it on US-50
   if (ways.length && !ways.some(isFree)) {
     const around = await drivePaths(from, to, { point: [-77.1405, 38.869] });
-    ways.push(...around.flatMap((p) => evaluate(p, false, raw, incidents, peak).ways));
+    ways.push(...around.flatMap((p) => evaluate(p, main[0] ?? null, raw, incidents, peak).ways));
   }
 
   if (!ways.length) {
@@ -629,7 +658,7 @@ export async function compareDrives(
       roads: {},
       unpricedToll: null,
     };
-    ways = evaluate(guess, true, raw, incidents, peak).ways.map((w) => ({ ...w, note: "Rough estimate" }));
+    ways = evaluate(guess, null, raw, incidents, peak).ways.map((w) => ({ ...w, note: "Rough estimate" }));
   }
 
   ways.sort((a, b) => score(a) - score(b));

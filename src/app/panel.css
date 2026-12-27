@@ -724,6 +724,9 @@ a.bl-btn-primary {
   text-decoration: none;
 }
 
+.bl-parking-head + a.bl-action {
+  display: flex;
+}
 .bl-parking-head {
   width: 100%;
   min-height: 52px;
