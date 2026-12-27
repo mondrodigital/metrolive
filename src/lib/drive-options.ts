@@ -1,4 +1,4 @@
-import { bearing, cumulative, haversine, metersToPath, nearestDistOnPath, resample, samplePath, simplify } from "@/lib/geo";
+import { bearing, cumulative, haversine, metersToPath, nearestPoint, resample, samplePath, simplify } from "@/lib/geo";
 import { drivePaths, type DrivePath, type ExpressStretch } from "@/lib/osrm";
 import { expressPaths, mixedPaths } from "@/lib/valhalla";
 import {
@@ -121,7 +121,20 @@ interface Run {
   miles: number;
 }
 
-const near = (c: Corridor, p: Coord) => nearestDistOnPath(c.line, c.cum, p[0], p[1]);
+function near(c: Corridor, p: Coord): { dist: number; meters: number } {
+  const { index, meters } = nearestPoint(p, c.line);
+  return { dist: c.cum[index], meters };
+}
+
+// The same path is looked at many times over one comparison
+const spaced = new WeakMap<Coord[], Map<number, Coord[]>>();
+function every(coords: Coord[], step: number): Coord[] {
+  let steps = spaced.get(coords);
+  if (!steps) spaced.set(coords, (steps = new Map()));
+  let points = steps.get(step);
+  if (!points) steps.set(step, (points = resample(coords, step)));
+  return points;
+}
 
 /** The stretch of a path that runs along a toll corridor, if it is long enough to matter. */
 function findRun(path: DrivePath, points: Coord[], c: Corridor): Run | null {
@@ -534,7 +547,7 @@ function guidePoints(points: Coord[], usual: DrivePath): Coord[] {
 
 /** Prices every sensible mix of Express and regular lanes along one path. */
 function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents: TrafficIncident[], peak: boolean): Evaluation {
-  const points = resample(path.coords, STEP_M);
+  const points = every(path.coords, STEP_M);
   const stretches = (path.express ?? []).map((s) => ({ s, segment: priceStretch(s, raw) }));
   const priced = CORRIDORS.flatMap((c) => {
     if (stretches.some(({ s }) => s.road === LANES_OF[c.id])) return [];
@@ -550,7 +563,7 @@ function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents:
     .filter((i) => metersToPath([i.lon, i.lat], path.coords) < 800)
     .map((incident) => {
       const spot: Coord = [incident.lon, incident.lat];
-      const at = points.reduce((b, p, i) => (haversine(p, spot) < haversine(points[b], spot) ? i : b), 0);
+      const at = nearestPoint(spot, points).index;
       return { incident, at };
     });
   // Rush hour slows the roads around the Express Lanes for every choice
@@ -574,7 +587,7 @@ function evaluate(path: DrivePath, usual: DrivePath | null, raw: Raw, incidents:
   });
   // Express Lanes this path really drives in, with any regular miles on the same road around them
   for (const { s, segment } of stretches) {
-    const at = (p: Coord) => points.reduce((b, q, i) => (haversine(q, p) < haversine(points[b], p) ? i : b), 0);
+    const at = (p: Coord) => nearestPoint(p, points).index;
     const all: Portion = { segment, from: at(s.from), to: at(s.to), miles: s.miles, coords: s.coords };
     const c = CORRIDORS.find((x) => x.id === segment.corridorId)!;
     const run = findRun(path, points, c);
@@ -685,7 +698,7 @@ function shortlist(ways: DriveWay[]): DriveWay[] {
 
 /** True when most of path `a` runs along path `b`. */
 function sameRoad(a: DrivePath, b: DrivePath): boolean {
-  const pts = resample(a.coords, 300);
+  const pts = every(a.coords, 300);
   return pts.filter((p) => metersToPath(p, b.coords) < 120).length / pts.length > 0.88;
 }
 
@@ -750,15 +763,14 @@ function detours(from: Coord, to: Coord, raw: Raw, covered: Set<string>) {
 function regularLanes(paths: DrivePath[], raw: Raw): Coord[] {
   const out = new Map<string, Coord>();
   for (const path of paths) {
-    const points = resample(path.coords, STEP_M);
+    const points = every(path.coords, STEP_M);
     for (const c of CORRIDORS) {
       if (c.id === "i66-inside") continue;
       const run = findRun(path, points, c);
       if (!run || !directionOpen(c, run.dir, raw)) continue;
-      const index = (p: Coord) => path.coords.reduce((b, q, i) => (haversine(q, p) < haversine(path.coords[b], p) ? i : b), 0);
       // Exact corners of the path, so each one sits on the road itself
       for (const f of [0.3, 0.5, 0.7]) {
-        const p = path.coords[index(points[Math.round(run.from + (run.to - run.from) * f)])];
+        const p = path.coords[nearestPoint(points[Math.round(run.from + (run.to - run.from) * f)], path.coords).index];
         out.set(p.join(), p);
       }
     }

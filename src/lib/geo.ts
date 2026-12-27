@@ -174,21 +174,101 @@ export function despikePath(path: [number, number][]): [number, number][] {
 
 type Coord = [number, number];
 
+/** Points per block when searching a path. */
+const BLOCK = 24;
+
+/** A path in flat meters, with a box around each block so far-off ones can be skipped. */
+interface FlatPath {
+  kx: number;
+  x: Float64Array;
+  y: Float64Array;
+  /** minX, minY, maxX, maxY for each block. */
+  boxes: Float64Array;
+}
+
+const KY = 110_540;
+// Paths are never changed once made, so their flat form can be kept
+const flats = new WeakMap<Coord[], FlatPath>();
+
+function flat(path: Coord[]): FlatPath {
+  const hit = flats.get(path);
+  if (hit) return hit;
+  const n = path.length;
+  const kx = 111_320 * Math.cos(((path[n >> 1]?.[1] ?? 38.9) * Math.PI) / 180);
+  const x = new Float64Array(n);
+  const y = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    x[i] = path[i][0] * kx;
+    y[i] = path[i][1] * KY;
+  }
+  const blocks = Math.ceil(n / BLOCK);
+  const boxes = new Float64Array(blocks * 4);
+  for (let k = 0; k < blocks; k++) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    // One point over, so the segment joining two blocks belongs to the first
+    for (let i = k * BLOCK; i <= Math.min(n - 1, (k + 1) * BLOCK); i++) {
+      if (x[i] < x0) x0 = x[i];
+      if (x[i] > x1) x1 = x[i];
+      if (y[i] < y0) y0 = y[i];
+      if (y[i] > y1) y1 = y[i];
+    }
+    boxes.set([x0, y0, x1, y1], k * 4);
+  }
+  const f = { kx, x, y, boxes };
+  flats.set(path, f);
+  return f;
+}
+
+function boxGap2(boxes: Float64Array, k: number, px: number, py: number): number {
+  const dx = Math.max(boxes[k * 4] - px, 0, px - boxes[k * 4 + 2]);
+  const dy = Math.max(boxes[k * 4 + 1] - py, 0, py - boxes[k * 4 + 3]);
+  return dx * dx + dy * dy;
+}
+
+function segmentGap2(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+  const ex = ax + t * dx - px;
+  const ey = ay + t * dy - py;
+  return ex * ex + ey * ey;
+}
+
 /** Meters from a point to a polyline, measured to its segments, so sparse lines work too. */
 export function metersToPath(p: Coord, path: Coord[]): number {
-  const kx = 111_320 * Math.cos((p[1] * Math.PI) / 180);
-  const ky = 110_540;
+  const { kx, x, y, boxes } = flat(path);
+  const px = p[0] * kx;
+  const py = p[1] * KY;
   let best = Infinity;
-  for (let i = 1; i < path.length; i++) {
-    const ax = (path[i - 1][0] - p[0]) * kx;
-    const ay = (path[i - 1][1] - p[1]) * ky;
-    const dx = (path[i][0] - path[i - 1][0]) * kx;
-    const dy = (path[i][1] - path[i - 1][1]) * ky;
-    const len2 = dx * dx + dy * dy;
-    const t = len2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / len2)) : 0;
-    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  for (let k = 0; k * 4 < boxes.length; k++) {
+    if (boxGap2(boxes, k, px, py) >= best) continue;
+    for (let i = k * BLOCK + 1; i <= Math.min(x.length - 1, (k + 1) * BLOCK); i++) {
+      const d = segmentGap2(px, py, x[i - 1], y[i - 1], x[i], y[i]);
+      if (d < best) best = d;
+    }
   }
-  return best;
+  return Math.sqrt(best);
+}
+
+/** The path point closest to `p`, and how many meters away it is. */
+export function nearestPoint(p: Coord, path: Coord[]): { index: number; meters: number } {
+  const { kx, x, y, boxes } = flat(path);
+  const px = p[0] * kx;
+  const py = p[1] * KY;
+  let best = Infinity;
+  let index = 0;
+  for (let k = 0; k * 4 < boxes.length; k++) {
+    if (boxGap2(boxes, k, px, py) >= best) continue;
+    for (let i = k * BLOCK; i < Math.min(x.length, (k + 1) * BLOCK); i++) {
+      const d = (x[i] - px) ** 2 + (y[i] - py) ** 2;
+      if (d < best) {
+        best = d;
+        index = i;
+      }
+    }
+  }
+  return { index, meters: Math.sqrt(best) };
 }
 
 /** Points every `step` meters along a path, both ends included. */
@@ -213,6 +293,7 @@ export function resample(path: Coord[], step: number): Coord[] {
 
 /** Drops points that sit within `tolerance` meters of the simplified line. */
 export function simplify(path: Coord[], tolerance: number): Coord[] {
+  const { x, y } = flat(path);
   const keep = new Uint8Array(path.length);
   keep[0] = keep[path.length - 1] = 1;
   const stack: Array<[number, number]> = [[0, path.length - 1]];
@@ -221,7 +302,7 @@ export function simplify(path: Coord[], tolerance: number): Coord[] {
     let far = -1;
     let max = tolerance;
     for (let i = a + 1; i < b; i++) {
-      const d = metersToPath(path[i], [path[a], path[b]]);
+      const d = Math.sqrt(segmentGap2(x[i], y[i], x[a], y[a], x[b], y[b]));
       if (d > max) {
         max = d;
         far = i;
