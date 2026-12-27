@@ -73,7 +73,10 @@ export function pickWays(c: CommutePayload, chosen: Choice): Pick[] {
   const fastest = [...c.ways].filter((w) => !w.tollRoad).sort((a, b) => a.etaMin - b.etaMin)[0];
   if (fastest && fastest.etaMin < bestMin) add(fastest, "Fastest");
   if (best !== c.freeLanes.wayId) add(byId(c.freeLanes.wayId), c.freeLanes.tollRoad ? undefined : "Best free way");
-  if (c.express.timeSavedMin >= 3) add(byId(c.express.wayId), "Cheaper Express");
+  // Paying or not is the main question, so Express is always here, even when it saves nothing
+  const hasExpress = picks.some((p) => p.way?.segments.length);
+  if (!hasExpress) add(byId(c.express.wayId), "Express");
+  else if (c.express.timeSavedMin >= 3) add(byId(c.express.wayId), "Cheaper Express");
 
   const metroFits = c.metro.metroPractical && c.metro.etaMin <= bestMin + 25;
   // Fill up with different roads, not the same road at another price
