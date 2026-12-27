@@ -854,7 +854,7 @@ async function useLiveTimes(
   results.forEach((r, i) => {
     if (live.has(i)) results[i] = live.get(i)!;
     // Express Lanes keep moving, so an estimate still holds up if theirs couldn't be timed
-    else if (!hasExpress) r.ways = r.ways.filter(isExpress).map((w) => ({ ...w, etaMin: Math.max(1, Math.round(w.etaMin * scale)) }));
+    else if (!hasExpress || picked.includes(i)) r.ways = r.ways.filter(isExpress).map((w) => ({ ...w, etaMin: Math.max(1, Math.round(w.etaMin * scale)) }));
     else r.ways = [];
   });
 }
