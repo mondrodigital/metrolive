@@ -85,7 +85,7 @@ export function MetroTrip({ commute }: { commute: CommutePayload }) {
       <Row
         label={
           <span className="bl-train-label">
-            {live ? "Next train" : "Typical wait"}
+            Wait for a train
             {next && (
               <span
                 className="mini-badge"
@@ -96,8 +96,8 @@ export function MetroTrip({ commute }: { commute: CommutePayload }) {
             )}
           </span>
         }
-        note={next ? `toward ${next.destination}` : undefined}
-        value={live && next.minutes === 0 ? "Now" : `${live ? next.minutes : metro.waitMin} min`}
+        note={next && live ? `One leaves in ${next.minutes} min toward ${next.destination}` : undefined}
+        value={`${metro.waitMin} min`}
       />
       <Row label={`Ride to ${metro.destStation.name}`} value={`${metro.railMin} min`} />
       <Row

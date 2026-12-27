@@ -418,9 +418,13 @@ export async function GET(request: Request) {
 
   const accessMin = accessLeg.minutes;
   const egressMin = egressLeg.minutes;
-  // Use the exact live "next train" minutes so the breakdown, badge and total all agree
+  // Only a train that is still to come once you reach the platform counts. Otherwise use a usual wait
+  const AVERAGE_WAIT = 6;
+  const nextIn = nextTrain?.minutes;
   const waitMin =
-    nextTrain?.minutes !== null && nextTrain?.minutes !== undefined ? nextTrain.minutes : 6;
+    nextIn !== null && nextIn !== undefined && nextIn >= accessMin
+      ? Math.min(nextIn - accessMin, 20)
+      : AVERAGE_WAIT;
   const metroTotalMin = accessMin + waitMin + railMin + egressMin;
 
   // WMATA commuter station parking fee (free on weekends, $4.95 weekday at suburban garages when driving to station)

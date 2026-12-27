@@ -524,6 +524,8 @@ interface Evaluation {
   freeInside: boolean;
   /** Meters along the path where Express Lanes could start or end. */
   breaks: number[];
+  /** The stretches this path really drives in Express Lanes, in meters along it. */
+  lanes: Array<[number, number]>;
 }
 
 /**
@@ -699,6 +701,7 @@ function evaluate(
     covered: priced.map((p) => `${p.segment.corridorId} ${p.segment.direction}`),
     closed: shut || priced.some((p) => p.segment.status === "closed"),
     freeInside: priced.some((p) => p.segment.status === "free-off-peak"),
+    lanes: path.express ? choices.flatMap((c) => c.picks.flatMap((p): Array<[number, number]> => (p?.coords ? [[p.from * STEP_M, p.to * STEP_M]] : []))) : [],
     breaks: [
       ...new Set(
         choices.flatMap((c) =>
@@ -833,7 +836,7 @@ async function useLiveTimes(
   const picked = [...new Set([rank((w) => w.toll === 0)[0], rank(isExpress)[0], ...rank()])]
     .filter((i) => i !== undefined)
     .slice(0, limit);
-  const timed = await Promise.all(picked.map((i) => timePath(paths[i].coords, results[i].breaks)));
+  const timed = await Promise.all(picked.map((i) => timePath(paths[i].coords, results[i].breaks, results[i].lanes)));
 
   const live = new Map<number, Evaluation>();
   picked.forEach((i, k) => {

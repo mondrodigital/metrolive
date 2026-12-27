@@ -27,6 +27,9 @@ interface Leg {
   summary?: { lengthInMeters?: number; travelTimeInSeconds?: number; noTrafficTravelTimeInSeconds?: number };
 }
 
+/** Express Lanes speed when the service can't match them, about 60 mph. */
+const LANE_SPEED = 26.8;
+
 /** The path with a point added at each break, and where those points landed. */
 function withBreaks(path: Coord[], breaks: number[]): { coords: Coord[]; at: number[]; meters: number } {
   const cum = cumulative(path);
@@ -49,9 +52,14 @@ function withBreaks(path: Coord[], breaks: number[]): { coords: Coord[]; at: num
 
 /**
  * How long a path takes right now, in sections split at `breaks` (meters along it). Null when live
- * traffic isn't available, so the caller can fall back to its own estimate.
+ * traffic isn't available, so the caller can fall back to its own estimate. `lanes` marks where the
+ * path runs in Express Lanes, the one part that can stand in for itself if it isn't matched.
  */
-export async function timePath(path: Coord[], breaks: number[]): Promise<TimedSection[] | null> {
+export async function timePath(
+  path: Coord[],
+  breaks: number[],
+  lanes: Array<[number, number]> = []
+): Promise<TimedSection[] | null> {
   const key = process.env.TOMTOM_API_KEY;
   if (!key || path.length < 2 || Date.now() < restUntil) return null;
 
@@ -106,13 +114,24 @@ export async function timePath(path: Coord[], breaks: number[]): Promise<TimedSe
       console.warn(`live traffic: ${legs.length} sections for ${edges.length - 1}`);
       return keep(null);
     }
-    const driven = legs.reduce((sum, l) => sum + (l.summary?.lengthInMeters ?? 0), 0);
     // A very different length means it timed some other road
-    if (Math.abs(driven / meters - 1) > 0.15) {
-      console.warn(`live traffic: ${Math.round(driven)} m for a ${Math.round(meters)} m path`);
-      return keep(null);
+    const off = legs.map((l, i) => {
+      const gap = Math.abs((l.summary?.lengthInMeters ?? 0) - (edges[i + 1] - edges[i]));
+      return gap > Math.max(500, 0.15 * (edges[i + 1] - edges[i]));
+    });
+    const inLanes = (i: number) => lanes.some(([a, b]) => (edges[i] + edges[i + 1]) / 2 > a && (edges[i] + edges[i + 1]) / 2 < b);
+    if (off.some(Boolean)) {
+      const parts = legs.map(
+        (l, i) => `${off[i] ? "!" : ""}${l.summary?.lengthInMeters}/${Math.round(edges[i + 1] - edges[i])}${inLanes(i) ? "x" : ""}`
+      );
+      console.warn(`live traffic: sections ${parts.join(" ")}`);
+      if (off.some((bad, i) => bad && !inLanes(i))) return keep(null);
     }
     const sections = legs.map((l, i): TimedSection => {
+      if (off[i]) {
+        const clear = (edges[i + 1] - edges[i]) / LANE_SPEED;
+        return { from: edges[i], to: edges[i + 1], now: clear, clear };
+      }
       const now = l.summary?.travelTimeInSeconds ?? NaN;
       return { from: edges[i], to: edges[i + 1], now, clear: Math.min(now, l.summary?.noTrafficTravelTimeInSeconds ?? now) };
     });
