@@ -54,6 +54,12 @@ export const EditIcon = ({ size = 15 }: { size?: number }) => (
   </svg>
 );
 
+export const MoreIcon = ({ size = 20 }: { size?: number }) => (
+  <svg {...base} width={size} height={size} strokeWidth={2.8}>
+    <path d="M4 10h.01M10 10h.01M16 10h.01" />
+  </svg>
+);
+
 /** Points down; rotate it in CSS for the other directions. */
 export const Chevron = () => (
   <svg className="bl-chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

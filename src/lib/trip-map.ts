@@ -9,7 +9,7 @@ export type TripKind = "drive" | "toll" | "walk" | "rail" | "alt";
 
 export interface TripFeature {
   type: "Feature";
-  properties: { kind: TripKind; color: string; choice?: string };
+  properties: { kind: TripKind; color: string; choice?: string; /** Minutes, for a whole way to drive. */ min?: number };
   geometry: { type: "LineString"; coordinates: Coord[] };
 }
 
@@ -87,7 +87,9 @@ export function tripFeatures(c: CommutePayload, way: DriveWay | null, net: Netwo
   // The options not chosen sit underneath, and can be tapped
   const alts = others.map((o) => {
     const f = line("alt", o.routeCoords);
-    return { ...f, properties: { ...f.properties, choice: o.id } };
+    return { ...f, properties: { ...f.properties, choice: o.id, min: o.etaMin } };
   });
-  return [...alts, ...walk, line("drive", way.routeCoords), ...way.tollCoords.map((r) => line("toll", r, "#ffffff"))];
+  const drive = line("drive", way.routeCoords);
+  drive.properties.min = way.etaMin;
+  return [...alts, drive, ...walk, ...way.tollCoords.map((r) => line("toll", r, "#ffffff"))];
 }

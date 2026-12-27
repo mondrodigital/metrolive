@@ -5,8 +5,10 @@ import { useState } from "react";
 import type { ParkingOption, ParkingPayload } from "@/lib/parking";
 import type { Pick } from "@/lib/picks";
 import { getMapsGoUrl } from "@/lib/saved-places";
-import { buildVerdict, choiceFor, chosenWay, type Choice } from "@/lib/verdict";
+import { buildVerdict, choiceFor, chosenWay, compareChoice, money, type Choice, type Verdict } from "@/lib/verdict";
+import MoreMenu from "./MoreMenu";
 import { ParkingRow } from "./ParkingPicker";
+import Rolling from "./Rolling";
 import WaysList from "./WaysList";
 import { Chevron, EditIcon, SwapIcon } from "./icons";
 
@@ -32,6 +34,47 @@ interface RouteViewProps {
   onShare: () => void;
   onSavePlace: (() => void) | null;
   onRemove: (() => void) | null;
+}
+
+/** The recommendation, or how the option being looked at differs from it. */
+function Headline({ commute, verdict, chosen }: { commute: CommutePayload; verdict: Verdict; chosen: Choice }) {
+  const best = choiceFor(commute, verdict.winner);
+  if (chosen === best) {
+    return (
+      <div aria-live="polite">
+        <h1>{verdict.title}</h1>
+        <p>{verdict.reason}</p>
+      </div>
+    );
+  }
+  const { min, cost } = compareChoice(commute, chosen, best);
+  const time = min === 0 ? "Same time" : min > 0 ? "min slower" : "min faster";
+  const [before, after] =
+    cost === null
+      ? ["Has a toll", ""]
+      : cost === 0
+      ? ["Same price as the best pick", ""]
+      : cost > 0
+      ? ["Costs ", " more than the best pick"]
+      : ["Saves ", " over the best pick"];
+  const amount = cost ? Math.abs(cost) : null;
+  return (
+    <div>
+      <h1 aria-hidden="true">
+        {min !== 0 && <Rolling value={Math.abs(min)} format={(n) => String(Math.round(n))} />} {time}
+      </h1>
+      <p aria-hidden="true">
+        {before}
+        {amount !== null && <Rolling value={amount} format={money} />}
+        {after}
+      </p>
+      <span className="bl-sr" aria-live="polite">
+        {min !== 0 && Math.abs(min)} {time}. {before}
+        {amount !== null && money(amount)}
+        {after}
+      </span>
+    </div>
+  );
 }
 
 export default function RouteView(p: RouteViewProps) {
@@ -65,9 +108,7 @@ export default function RouteView(p: RouteViewProps) {
       {verdict && p.commute ? (
         <div className={"bl-verdict" + (p.loading ? " is-loading" : "")} aria-busy={p.loading}>
           <div className="bl-verdict-head">
-            <div aria-live="polite">
-              <h1>{verdict.title}</h1>
-            </div>
+            <Headline commute={p.commute} verdict={verdict} chosen={chosen} />
             <a
               className="bl-go"
               href={
@@ -101,7 +142,11 @@ export default function RouteView(p: RouteViewProps) {
                 </span>
                 <span className="bl-pick-name">
                   {o.title}
-                  {o.note && <small>{o.note}</small>}
+                  {o.note && (
+                    <span className="bl-pick-note">
+                      <small>{o.note}</small>
+                    </span>
+                  )}
                 </span>
                 <span className="bl-pick-cost">{o.cost}</span>
               </button>
@@ -119,7 +164,7 @@ export default function RouteView(p: RouteViewProps) {
             </a>
           )}
           <button type="button" className="bl-action" aria-expanded={more} onClick={() => setMore(!more)}>
-            {more ? "Hide details" : `Details and all ${p.commute.ways.length + 1} ways`}
+            {more ? "Show less" : `See all ${p.commute.ways.length + 1} ways`}
           </button>
           {more && (
             <>
@@ -134,21 +179,13 @@ export default function RouteView(p: RouteViewProps) {
           )}
           <footer className="bl-foot">
             <span>Updated {p.commute.updatedAtET}</span>
-            <span className="bl-actions">
-              {p.onSavePlace && (
-                <button type="button" className="bl-action" onClick={p.onSavePlace}>
-                  Save place
-                </button>
-              )}
-              {p.onRemove && (
-                <button type="button" className="bl-action" onClick={p.onRemove}>
-                  Remove
-                </button>
-              )}
-              <button type="button" className="bl-action" onClick={p.onShare}>
-                Share
-              </button>
-            </span>
+            <MoreMenu
+              actions={[
+                ...(p.onSavePlace ? [{ label: "Save place", onSelect: p.onSavePlace }] : []),
+                { label: "Share", onSelect: p.onShare },
+                ...(p.onRemove ? [{ label: "Remove from your routes", onSelect: p.onRemove }] : []),
+              ]}
+            />
           </footer>
         </div>
       ) : p.failed ? (
@@ -163,17 +200,12 @@ export default function RouteView(p: RouteViewProps) {
           <div className="bl-verdict-head">
             <div>
               <h1>Comparing your options…</h1>
-              <p>Checking tolls, traffic, and Metro</p>
+              <p>&nbsp;</p>
             </div>
           </div>
           <div className="bl-picks">
             {[0, 1, 2].map((n) => (
-              <div key={n} className="bl-pick bl-pick-main">
-                <span className="bl-pick-min">
-                  <b>–</b> min
-                </span>
-                <span className="bl-pick-name">&nbsp;</span>
-              </div>
+              <div key={n} className="bl-pick bl-pick-main bl-pick-wait" />
             ))}
           </div>
         </div>

@@ -30,13 +30,14 @@ export function pickWays(c: CommutePayload, chosen: Choice): Pick[] {
 
   const add = (w: DriveWay | undefined, title?: string) => {
     if (!w || picks.some((p) => p.choice === w.id)) return;
-    const saves = w.toll ? free - w.etaMin : 0;
     const road = w.segments.length ? `${w.via} Express` : w.via;
-    const kind = w.note === "Regular lanes" || w.tollRoad ? "Another way" : w.note;
+    // With nothing special to say about it, the road itself is the name
+    const plain = !title && !w.segments.length;
+    const kind = w.note === "Regular lanes" ? null : w.note;
     picks.push({
       choice: w.id,
-      title: title ?? (w.segments.length ? "Express" : kind),
-      note: [road, saves > 0 && `saves ${saves} min`].filter(Boolean).join(", ") || null,
+      title: title ?? (plain ? `Via ${w.via.split(/, | and /)[0]}` : "Express"),
+      note: plain ? kind : road,
       min: w.etaMin,
       cost: costOf(w),
       best: w.id === best,

@@ -42,6 +42,17 @@ export function laneOf(way: DriveWay | null): LaneKey {
   return way === null ? "metro" : way.segments.length ? "express" : "free";
 }
 
+/** How an option compares with the recommended one. `cost` is null when its toll isn't known. */
+export function compareChoice(c: CommutePayload, choice: Choice, best: Choice): { min: number; cost: number | null } {
+  const of = (x: Choice) => {
+    const w = chosenWay(c, x);
+    return w ? { min: w.etaMin, cost: w.toll } : { min: c.metro.etaMin, cost: c.metro.totalCost };
+  };
+  const a = of(choice);
+  const b = of(best);
+  return { min: a.min - b.min, cost: a.cost === null || b.cost === null ? null : Math.round((a.cost - b.cost) * 100) / 100 };
+}
+
 /** Turns a commute result into one recommendation plus three comparable lanes. */
 export function buildVerdict(c: CommutePayload): Verdict {
   const { express, freeLanes, metro } = c;
@@ -62,28 +73,28 @@ export function buildVerdict(c: CommutePayload): Verdict {
     title = "Take the Express Lanes";
     reason =
       toll === 0
-        ? `${saved} min faster than the free lanes, with no toll right now`
-        : `${saved} min faster than the free lanes for ${money(toll ?? 0)}`;
+        ? `Saves ${saved} min with no toll`
+        : `Saves ${saved} min for ${money(toll ?? 0)}`;
   } else if (winner === "metro") {
     title = "Take Metro";
     const diff = freeLanes.etaMin - metro.etaMin;
     reason =
       diff > 0
-        ? `${diff} min faster than the free lanes`
-        : "About as fast as driving, with no parking at the other end";
+        ? `Saves ${diff} min over driving`
+        : "About as fast as driving";
   } else {
     title = "Drive the free lanes";
     if (onRoute && priceUnknown) {
-      reason = "Express Lane prices aren't available right now";
+      reason = "No Express Lane prices right now";
     } else if (onRoute && toll !== null && toll > 0) {
       reason =
         saved > 0
-          ? `Express Lanes save ${saved} min but cost ${money(toll)}`
-          : `Express Lanes cost ${money(toll)} and save no time`;
+          ? `Express costs ${money(toll)} to save ${saved} min`
+          : "Express wouldn't save any time";
     } else {
       reason =
         freeLanes.delayMin > 0
-          ? `Best option, even with ${freeLanes.delayMin} min of traffic`
+          ? `About ${freeLanes.delayMin} min of traffic`
           : "No delays expected";
     }
   }

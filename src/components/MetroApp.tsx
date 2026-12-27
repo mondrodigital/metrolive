@@ -43,6 +43,7 @@ import {
   type UsedRoute,
 } from "@/lib/routes";
 import { ROUTE_BLUE, tripFeatures } from "@/lib/trip-map";
+import { raceFrame, sweepFrame } from "@/lib/trip-reveal";
 import { buildVerdict, choiceFor, chosenWay, laneOf, type Choice } from "@/lib/verdict";
 import GlancePanel, { type PanelView, type SheetSize, type Tab } from "@/components/GlancePanel";
 import RoadsTab, { hasRoadReports } from "@/components/RoadsTab";
@@ -320,6 +321,13 @@ export default function MetroApp() {
   const choiceRef = useRef<Choice>("metro");
   const way = useMemo(() => (commuteData ? chosenWay(commuteData, choice) : null), [commuteData, choice]);
   const lane = laneOf(way);
+  // Opening a trip draws every way there at once; switching fills in the new one
+  const [reveal, setReveal] = useState<"racing" | "landed" | "done">("done");
+  const introRef = useRef(false);
+  const drawnRef = useRef<Choice | null>(null);
+  const motionRef = useRef<{ kind: "race" | "sweep"; choice: Choice; start: number } | null>(null);
+  /** The person tapped an option, so an update shouldn't move them off it. */
+  const pickedRef = useRef(false);
   const picks = useMemo(() => (commuteData ? pickWays(commuteData, choice) : []), [commuteData, choice]);
   const others = useMemo(() => picks.flatMap((p) => (p.way && p.way !== way ? [p.way] : [])), [picks, way]);
   const parkingList = useParking(commuteData ? commuteData.to : null);
@@ -720,6 +728,8 @@ export default function MetroApp() {
         saveUsedRoutes(next);
         return next;
       });
+      const kept = choiceRef.current;
+      if (pickedRef.current && (kept === "metro" || data.ways.some((w) => w.id === kept))) return;
       choose(choiceFor(data, buildVerdict(data).winner), data);
     } catch {
       if (req === commuteReqRef.current && !quiet) {
@@ -789,11 +799,15 @@ export default function MetroApp() {
         ? routeData[routeId({ lat: from.lat, lon: from.lon }, { lat: to.lat, lon: to.lon })]
         : undefined;
     setCommuteData(known ?? null);
+    pickedRef.current = false;
+    introRef.current = true;
+    setReveal("racing");
     setTripOpen(true);
     setTab("routes");
     setPanelView("route");
     setSheet("glance");
     showRoads();
+    if (known) choose(choiceFor(known, buildVerdict(known).winner), known);
     void fetchCommute();
   }
 
@@ -953,12 +967,11 @@ export default function MetroApp() {
     const map = mapRef.current;
     if (!map || !ready) return;
     const showPins = mapLayer === "roads";
-    const fromPt = showPins
-      ? commuteData?.from ?? null
-      : null;
-    const toPt = showPins
-      ? commuteData?.to ?? null
-      : null;
+    // Named as soon as the trip opens, before its options are in
+    const known = (pt: TripPoint) =>
+      tripOpen && pt.lat !== undefined && pt.lon !== undefined ? { label: pt.label, lat: pt.lat, lon: pt.lon } : null;
+    const fromPt = showPins ? commuteData?.from ?? known(trip.from) : null;
+    const toPt = showPins ? commuteData?.to ?? known(trip.to) : null;
 
     const upsertMarker = (key: "from" | "to", pt: CommutePayload["from"] | null) => {
       const existing = abMarkersRef.current[key];
@@ -991,7 +1004,7 @@ export default function MetroApp() {
     upsertMarker("from", fromPt);
     upsertMarker("to", toPt);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, mapLayer, commuteData, savedPlaces]);
+  }, [ready, mapLayer, commuteData, savedPlaces, trip, tripOpen]);
 
   async function fetchTraffic() {
     try {
@@ -1052,7 +1065,7 @@ export default function MetroApp() {
     const map = mapRef.current;
     if (!map || !ready) return;
     const isTolls = mapLayer === "roads";
-    const tripShown = isTolls && commuteData !== null;
+    const tripShown = isTolls && (commuteData !== null || tripOpen);
     const tollLayerIds = [
       "toll-corridors-casing",
       "toll-corridors-core",
@@ -1114,14 +1127,6 @@ export default function MetroApp() {
       });
     }
 
-    const routeSrc = map.getSource("commute-route") as maplibregl.GeoJSONSource | undefined;
-    if (routeSrc) {
-      routeSrc.setData({
-        type: "FeatureCollection",
-        features: commuteData ? tripFeatures(commuteData, way, networkRef.current, parking, parkingOpen || !way ? [] : others) : [],
-      });
-    }
-
     const epSrc = map.getSource("commute-endpoints") as maplibregl.GeoJSONSource | undefined;
     if (epSrc) {
       epSrc.setData({
@@ -1157,7 +1162,75 @@ export default function MetroApp() {
           : [],
       });
     }
-  }, [ready, mapLayer, tollsData, commuteData, dirGroup, way, lane, parking, others, parkingOpen]);
+  }, [ready, mapLayer, tollsData, commuteData, tripOpen, dirGroup, lane, parking, parkingOpen]);
+
+  // The route lines, which draw themselves when a trip opens and when the choice changes
+  useEffect(() => {
+    const map = mapRef.current;
+    const src = map?.getSource("commute-route") as maplibregl.GeoJSONSource | undefined;
+    if (!map || !ready || !src) return;
+    const shown: Choice | null = commuteData && mapLayer === "roads" ? way?.id ?? "metro" : null;
+    const features = commuteData
+      ? tripFeatures(commuteData, way, networkRef.current, parking, parkingOpen || !way ? [] : others)
+      : [];
+    const draw = (list: typeof features) => src.setData({ type: "FeatureCollection", features: list });
+
+    if (shown && introRef.current) {
+      motionRef.current = { kind: "race", choice: shown, start: performance.now() };
+      introRef.current = false;
+    } else if (shown && drawnRef.current && drawnRef.current !== shown && !parkingOpen) {
+      motionRef.current = { kind: "sweep", choice: shown, start: performance.now() };
+      setReveal("done");
+    }
+    drawnRef.current = shown;
+    const motion = motionRef.current;
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!shown || !motion || motion.choice !== shown || still || parkingOpen) {
+      motionRef.current = null;
+      draw(features);
+      if (shown) setReveal("done");
+      return;
+    }
+
+    let frame = 0;
+    let drawnAt = 0;
+    // A quiet price update restarts this effect, so progress is kept in motionRef
+    const step = (now: number) => {
+      const ms = Math.max(0, now - motion.start);
+      const next = motion.kind === "race" ? raceFrame(features, ms) : sweepFrame(features, ms);
+      if (next.done || now - drawnAt > 30) {
+        drawnAt = now;
+        draw(next.features);
+        if (motion.kind === "race") setReveal(next.done ? "done" : next.landed ? "landed" : "racing");
+      }
+      if (next.done) motionRef.current = null;
+      else frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [ready, mapLayer, commuteData, way, parking, others, parkingOpen]);
+
+  // Once everything has arrived, the options not chosen step back
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    for (const id of ["commute-route-alt", "commute-route-alt-casing"]) {
+      if (map.getLayer(id)) map.setPaintProperty(id, "line-opacity", reveal === "done" ? 0.7 : 1);
+    }
+  }, [ready, reveal]);
+
+  // While options load, the map is already on its way there
+  useEffect(() => {
+    const map = mapRef.current;
+    const { from, to } = trip;
+    if (!map || !ready || !tripOpen || commuteData || !commuteLoading) return;
+    if (from.lat === undefined || from.lon === undefined || to.lat === undefined || to.lon === undefined) return;
+    const bounds = new maplibregl.LngLatBounds();
+    bounds.extend([from.lon, from.lat]);
+    bounds.extend([to.lon, to.lat]);
+    map.fitBounds(bounds, { padding: padded(window.innerWidth > 680 ? 72 : 40), pitch: 42, maxZoom: 14, duration: 950 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, trip, tripOpen, commuteLoading]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2904,7 +2977,7 @@ export default function MetroApp() {
 
   const visibleTollPills = useMemo(() => {
     const map = mapRef.current;
-    if (!map || !ready || mapLayer !== "roads" || commuteData || !tollsData) return [];
+    if (!map || !ready || mapLayer !== "roads" || commuteData || tripOpen || !tollsData) return [];
     const w = map.getCanvas().clientWidth;
     const h = map.getCanvas().clientHeight;
     const inset = mapInsets();
@@ -2930,7 +3003,7 @@ export default function MetroApp() {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, mapLayer, commuteData, tollsData, trafficData, dirGroup, zoom, tick]);
+  }, [ready, mapLayer, commuteData, tripOpen, tollsData, trafficData, dirGroup, zoom, tick]);
 
   const mapWays = useMemo(() => {
     const drawn = way ? picks.flatMap((p) => (p.way ? [p] : [])) : [];
@@ -2941,7 +3014,7 @@ export default function MetroApp() {
   // A time and price on each option's line. Tapping one chooses it.
   const wayTags = useMemo(() => {
     const map = mapRef.current;
-    if (!map || !ready || mapLayer !== "roads" || parkingOpen || !commuteData) return [];
+    if (!map || !ready || mapLayer !== "roads" || parkingOpen || !commuteData || reveal === "racing") return [];
     const inset = mapInsets();
     const w = map.getCanvas().clientWidth;
     const h = map.getCanvas().clientHeight;
@@ -2951,7 +3024,8 @@ export default function MetroApp() {
       return { x: e.x, y: e.y - 20, tall: 40 };
     });
     // The chosen one gets the first claim on space
-    const order = [...mapWays].sort((a, b) => Number(b.choice === choice) - Number(a.choice === choice));
+    const arrived = reveal === "done" ? mapWays : mapWays.filter((p) => p.choice === choice);
+    const order = [...arrived].sort((a, b) => Number(b.choice === choice) - Number(a.choice === choice));
     return order.flatMap((p) => {
       // On the line if it fits, otherwise just above or below it
       const tries = [0, -26, 26].flatMap((dy) => p.spots.map((spot) => ({ spot, dy })));
@@ -2968,7 +3042,7 @@ export default function MetroApp() {
       return [];
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, mapLayer, parkingOpen, commuteData, mapWays, choice, zoom, tick]);
+  }, [ready, mapLayer, parkingOpen, commuteData, mapWays, choice, reveal, zoom, tick]);
 
   const parkingPins = useMemo(() => {
     const map = mapRef.current;
@@ -3165,6 +3239,7 @@ export default function MetroApp() {
               onOpenParking={openParking}
               onBack={() => openTab("routes")}
               onChoose={(c) => {
+                pickedRef.current = true;
                 showRoads();
                 choose(c);
               }}
@@ -3397,7 +3472,10 @@ export default function MetroApp() {
           style={{ left: t.x, top: t.y }}
           aria-pressed={t.id === choice}
           aria-label={`${t.title}, ${t.min} minutes, ${t.cost}`}
-          onClick={() => choose(t.id)}
+          onClick={() => {
+            pickedRef.current = true;
+            choose(t.id);
+          }}
         >
           <b>{t.min} min</b> {t.cost}
         </button>
