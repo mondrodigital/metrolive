@@ -22,7 +22,11 @@ export interface Pick {
 
 const MAX_PICKS = 4;
 
-export const costOf = (w: DriveWay) => (w.toll === null ? "Toll" : w.toll === 0 ? "Free" : money(w.toll));
+export const costOf = (w: DriveWay) => {
+  if (w.toll !== null) return w.toll === 0 ? "Free" : money(w.toll);
+  // A toll we can't price is different from Express Lanes whose price has gone missing
+  return w.segments.some((x) => x.status === "unavailable") ? "No price" : "Toll";
+};
 
 const roadsOf = (w: DriveWay) => w.via.split(/, | and /);
 

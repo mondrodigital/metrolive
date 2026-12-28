@@ -64,6 +64,8 @@ export interface CorridorLive {
   coordinates: [number, number][];
   ebOrNb: CorridorDirectionData;
   wbOrSb: CorridorDirectionData;
+  /** Set when this road has had no fresh price for a while. */
+  outage?: { since: number | null };
 }
 
 export interface MetroHistorySnapshot {
@@ -471,6 +473,28 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
   }
 }
 
+const HOUR_MS = 60 * 60_000;
+
+/** Age of an Eastern "YYYY-MM-DD HH:00:00" stamp. The feed only gives the hour, so allow for that. */
+function feedAgeMs(stamp: string): number {
+  const at = Date.parse(`${stamp.replace(" ", "T")}Z`);
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/New_York",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(new Date())
+      .map((p) => [p.type, p.value])
+  );
+  const now = Date.parse(`${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:00Z`);
+  return Number.isFinite(at) ? now - at : 0;
+}
+
 /** 1. Transurban Express Lanes: I-495, I-395, and I-95 (single live fetch) */
 async function fetchTransurbanAll(): Promise<{
   i495: CorridorLive;
@@ -511,6 +535,9 @@ async function fetchTransurbanAll(): Promise<{
       }
     }
   } catch {
+    ok = false;
+  }
+  if (ok && updatedAt && feedAgeMs(updatedAt) > HOUR_MS + STALE_MS) {
     ok = false;
   }
 
@@ -976,6 +1003,10 @@ async function fetchI66Inside(): Promise<{
   };
 }
 
+/** How long a price can be reused, or go without an update, before we say it's missing. */
+const STALE_MS = 30 * 60_000;
+let lastGood66Out: { at: number; updatedAt: string | null; byGantry: Record<number, { rate: number; end: string }> } | null = null;
+
 /** 3. I-66 Outside the Beltway (66 Express Mobility Partners) */
 async function fetchI66Outside(): Promise<{
   corridor: CorridorLive;
@@ -1038,6 +1069,18 @@ async function fetchI66Outside(): Promise<{
     }
   } catch {
     ok = false;
+  }
+
+  if (ok && Object.keys(byGantry).length) {
+    lastGood66Out = { at: Date.now(), updatedAt, byGantry: { ...byGantry } };
+  } else {
+    ok = false;
+    // A short gap shouldn't blank the price, but an old one is never passed off as current
+    if (lastGood66Out && Date.now() - lastGood66Out.at < STALE_MS) {
+      ok = true;
+      updatedAt = lastGood66Out.updatedAt;
+      Object.assign(byGantry, lastGood66Out.byGantry);
+    }
   }
 
   // Each gantry charges its own rate, so a trip costs the sum of the ones it passes
@@ -1161,6 +1204,20 @@ function shortRamp(label: string): string {
     .replace("Lee Highway (Route 29)", "Rt 29");
 }
 
+const BLIP_MS = 5 * 60_000;
+interface Kept<T> {
+  at: number;
+  value: T;
+}
+let last66In: Kept<Awaited<ReturnType<typeof fetchI66Inside>>> | null = null;
+let lastTransurban: Kept<Awaited<ReturnType<typeof fetchTransurbanAll>>> | null = null;
+
+/** The new answer if it's good, otherwise the last good one while it's still recent. */
+function keepBriefly<T>(last: Kept<T> | null, value: T, good: boolean): Kept<T> {
+  if (good) return { at: Date.now(), value };
+  return last && Date.now() - last.at < BLIP_MS ? last : { at: 0, value };
+}
+
 export async function getLiveTolls(includeRaw = false): Promise<TollsPayload> {
   if (cachedTolls && Date.now() - cachedTolls.at < CACHE_TTL_MS) {
     if (includeRaw) return cachedTolls.payload;
@@ -1168,11 +1225,18 @@ export async function getLiveTolls(includeRaw = false): Promise<TollsPayload> {
     return pub;
   }
 
-  const [r66Out, r66In, transurban] = await Promise.all([
+  const [r66Out, new66In, newTransurban] = await Promise.all([
     fetchI66Outside(),
     fetchI66Inside(),
     fetchTransurbanAll(),
   ]);
+  // One missed answer shouldn't blank a price. These roads also open, close and switch direction, so not for long
+  const r66In = (last66In = keepBriefly(last66In, new66In, new66In.corridor.status !== "unavailable")).value;
+  const transurban = (lastTransurban = keepBriefly(
+    lastTransurban,
+    newTransurban,
+    newTransurban.i495.status !== "unavailable"
+  )).value;
   const now = new Date();
   const et = getEasternParts(now);
 
@@ -1205,6 +1269,21 @@ export async function getLiveTolls(includeRaw = false): Promise<TollsPayload> {
   const { history: dbHistory, source: historySource } = await getTollHistoryOnly();
   const history = dbHistory.length > 0 ? dbHistory : [snap];
 
+  // Say how long a road has been without a price, from the last one we logged
+  const logged: Partial<Record<CorridorLive["id"], (p: TollHistoryPoint) => number | null>> = {
+    "i66-outside": (p) => p.i66OutEB ?? p.i66OutWB,
+    "i66-inside": (p) => p.i66InEB ?? p.i66InWB,
+    i495: (p) => p.i495NB ?? p.i495SB,
+    i395: (p) => p.i395Price,
+    i95: (p) => p.i95Price,
+  };
+  const corridors = [r66Out.corridor, r66In.corridor, transurban.i495, transurban.i395, transurban.i95];
+  for (const c of corridors) {
+    if (c.status !== "unavailable") continue;
+    const priced = dbHistory.filter((p) => logged[c.id]?.(p) != null);
+    c.outage = { since: priced.length ? Math.max(...priced.map((p) => p.ts)) : null };
+  }
+
   const reversibleStatus = {
     direction: transurban.reversibleDir,
     label:
@@ -1225,7 +1304,7 @@ export async function getLiveTolls(includeRaw = false): Promise<TollsPayload> {
     updatedAt: now.toISOString(),
     updatedAtET: `${et.datePicked} ${et.etClock}`,
     etClock: et.etClock,
-    corridors: [r66Out.corridor, r66In.corridor, transurban.i495, transurban.i395, transurban.i95],
+    corridors,
     pills: [...r66Out.pills, ...r66In.pills, ...transurban.pills],
     reversibleStatus,
     history,

@@ -1,7 +1,7 @@
 "use client";
 
 import type { CorridorId } from "@/lib/toll-corridors";
-import { formatPrice, heatColor } from "@/lib/toll-format";
+import { formatPrice, heatColor, outageNote } from "@/lib/toll-format";
 import type { CorridorStatus, TollsPayload } from "@/lib/tolls-service";
 
 type DirGroup = "eb-nb" | "wb-sb";
@@ -102,6 +102,7 @@ export default function TollStrip({
             );
           })}
         </div>
+        {outageNote(tolls.corridors) && <p className="bl-note">{outageNote(tolls.corridors)}</p>}
         </>
       ) : (
         <p className="bl-note">{unavailable ? "Live prices aren't available right now." : "Checking prices…"}</p>

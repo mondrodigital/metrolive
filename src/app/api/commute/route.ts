@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { haversine } from "@/lib/geo";
 import { compareDrives, type DriveWay, type MatchedCorridorToll } from "@/lib/drive-options";
 import { PRESET_PLACES } from "@/lib/toll-corridors";
+import { outageNote } from "@/lib/toll-format";
 import { getLiveTolls } from "@/lib/tolls-service";
 import { getLiveTraffic, type TrafficIncident } from "@/lib/traffic-service";
 import { WMATA_STATIONS, type SlimStation } from "@/lib/stations-index";
@@ -34,6 +35,8 @@ export interface CommutePayload {
     segments: MatchedCorridorToll[];
     /** Why there is no Express option, when the reason is worth knowing. */
     note: string | null;
+    /** Set when a road on this trip has no price because its operator isn't sending any. */
+    priceNote: string | null;
   };
   freeLanes: {
     /** The matching entry in `ways`. */
@@ -499,6 +502,11 @@ export async function GET(request: Request) {
       verdict,
       segments: exp?.segments ?? [],
       note: drive.expressNote,
+      priceNote: outageNote(
+        tolls.corridors.filter((k) =>
+          drive.ways.some((w) => w.segments.some((x) => x.corridorId === k.id && x.status === "unavailable"))
+        )
+      ),
     },
     freeLanes: {
       wayId: free.id,

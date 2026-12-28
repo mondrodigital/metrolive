@@ -51,7 +51,7 @@ function Headline({ commute, verdict, chosen }: { commute: CommutePayload; verdi
   const time = min === 0 ? "Same time" : min > 0 ? "min slower" : "min faster";
   const [before, after] =
     cost === null
-      ? ["Has a toll", ""]
+      ? [chosenWay(commute, chosen)?.segments.some((x) => x.status === "unavailable") ? "No price right now" : "Has a toll", ""]
       : cost === 0
       ? ["Same price as the best pick", ""]
       : cost > 0
@@ -152,6 +152,7 @@ export default function RouteView(p: RouteViewProps) {
               </button>
             ))}
           </div>
+          {p.commute.express.priceNote && <p className="bl-note">{p.commute.express.priceNote}</p>}
           {way && <ParkingRow list={p.parkingList} chosen={p.parking} onOpen={p.onOpenParking} />}
           {way && p.parking && (
             <a

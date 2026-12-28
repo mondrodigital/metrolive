@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { CommutePayload } from "@/app/api/commute/route";
+import { costOf } from "@/lib/picks";
 import { money, type Choice } from "@/lib/verdict";
 import { MetroTrip, WayDetail } from "./LaneDetail";
 
@@ -24,7 +25,7 @@ export default function WaysList({ commute, best, chosen, onChoose }: WaysListPr
       min: w.etaMin,
       title: w.via,
       note: w.note,
-      cost: w.toll === null ? "Has a toll" : w.toll === 0 ? "Free" : money(w.toll),
+      cost: w.toll === null && costOf(w) === "Toll" ? "Has a toll" : costOf(w),
       saves: w.toll ? commute.freeLanes.etaMin - w.etaMin : 0,
       detail: <WayDetail way={w} commute={commute} />,
     })),
