@@ -1,7 +1,7 @@
 "use client";
 
 import type { CommutePayload } from "@/app/api/commute/route";
-import { buildVerdict, type LaneKey } from "@/lib/verdict";
+import { buildVerdict, type LaneKey, type Verdict } from "@/lib/verdict";
 import { CarIcon, TrainIcon } from "./icons";
 
 export interface RouteItem {
@@ -27,6 +27,10 @@ const BEST_NAME: Record<LaneKey, string> = {
   metro: "Metro",
 };
 
+/** The regular lanes aren't always free, so their name comes with the prices. */
+const bestName = (v: Verdict) =>
+  v.winner === "free" ? v.lanes.find((l) => l.key === "free")!.name : BEST_NAME[v.winner];
+
 /** One row per route: the best time large on the left, then what it is, what it costs, and the alternatives. */
 export default function RoutesHome({ items, own, hiddenCount, onShowAll, onOpen }: RoutesHomeProps) {
   return (
@@ -45,7 +49,7 @@ export default function RoutesHome({ items, own, hiddenCount, onShowAll, onOpen 
             aria-label={
               `${r.from} to ${r.to}. ` +
               (best && v
-                ? `Best: ${BEST_NAME[v.winner]}, ${best.min} minutes, ${best.cost}`
+                ? `Best: ${bestName(v)}, ${best.min} minutes, ${best.cost}`
                 : "Show route")
             }
           >
@@ -57,7 +61,7 @@ export default function RoutesHome({ items, own, hiddenCount, onShowAll, onOpen 
               <span className="bl-route-meta">
                 {best && v ? (
                   <>
-                    <span className="bl-best">{BEST_NAME[v.winner]}</span>
+                    <span className="bl-best">{bestName(v)}</span>
                     <span>{best.cost}</span>
                   </>
                 ) : (
@@ -71,7 +75,7 @@ export default function RoutesHome({ items, own, hiddenCount, onShowAll, onOpen 
                 {others.map((l) => (
                   <span key={l.key} className={l.muted ? "is-muted" : undefined}>
                     {l.key === "metro" ? <TrainIcon /> : <CarIcon />}
-                    {l.key === "free" ? "Free" : l.name} <b>{l.min} min</b> {l.cost}
+                    {l.name === "Free lanes" ? "Free" : l.name === "Regular lanes" ? "Regular" : l.name} <b>{l.min} min</b> {l.cost}
                   </span>
                 ))}
               </span>

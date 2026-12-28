@@ -67,6 +67,9 @@ export function buildVerdict(c: CommutePayload): Verdict {
   // Express Lanes that cost nothing and are faster always beat the free lanes.
   if (winner === "free" && freeExpress) winner = "express";
 
+  // An extra toll road with no known price means the total isn't known either
+  const regularToll = freeLanes.tollRoad === "I-66" && freeLanes.toll > 0 ? money(freeLanes.toll) : null;
+
   let title: string;
   let reason: string;
   if (winner === "express") {
@@ -83,8 +86,11 @@ export function buildVerdict(c: CommutePayload): Verdict {
         ? `Saves ${diff} min over driving`
         : "About as fast as driving";
   } else {
-    title = "Drive the free lanes";
-    if (onRoute && priceUnknown) {
+    // With no free way to drive, the cheapest one still has a toll
+    title = freeLanes.tollRoad ? "Drive the regular lanes" : "Drive the free lanes";
+    if (freeLanes.tollRoad) {
+      reason = regularToll ? `${regularToll} toll on ${freeLanes.tollRoad} inside the Beltway` : `${freeLanes.tollRoad} charges a toll`;
+    } else if (onRoute && priceUnknown) {
       reason = "No Express Lane prices right now";
     } else if (onRoute && toll !== null && toll > 0) {
       reason =
@@ -111,7 +117,7 @@ export function buildVerdict(c: CommutePayload): Verdict {
         cost: priceUnknown ? "No price" : onRoute ? money(toll ?? 0) : "Not on route",
         muted: !onRoute,
       },
-      { key: "free", name: "Free lanes", min: freeLanes.etaMin, cost: freeLanes.tollRoad ? "Has a toll" : "$0", muted: false },
+      { key: "free", name: freeLanes.tollRoad ? "Regular lanes" : "Free lanes", min: freeLanes.etaMin, cost: freeLanes.tollRoad ? regularToll ?? "Has a toll" : "$0", muted: false },
       {
         key: "metro",
         name: "Metro",

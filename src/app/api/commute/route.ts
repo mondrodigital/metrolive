@@ -41,7 +41,7 @@ export interface CommutePayload {
   freeLanes: {
     /** The matching entry in `ways`. */
     wayId: string;
-    toll: 0;
+    toll: number;
     /** The toll road on the path when there is no way to drive for free. */
     tollRoad: string | null;
     etaMin: number;
@@ -510,7 +510,7 @@ export async function GET(request: Request) {
     },
     freeLanes: {
       wayId: free.id,
-      toll: 0,
+      toll: free.toll ?? 0,
       tollRoad: free.tollRoad ?? (free.toll === 0 ? null : "I-66"),
       etaMin: freeEtaMin,
       delayMin,
