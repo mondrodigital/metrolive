@@ -1,6 +1,11 @@
 // Metro Live 5-Minute Background Historical Toll & Metro Logger
 // Runs via Cloudflare Cron Trigger (*/5 * * * *) and writes directly to Supabase Postgres.
 
+import { price66Out } from "../../../src/lib/toll-corridors";
+
+/** Longitudes of I-495 and Gainesville, where a full trip on I-66 Outside ends. */
+const FULL_TRIP_END = { EB: -77.2245, WB: -77.614 };
+
 interface Fetcher {
   fetch(input: string | Request): Promise<Response>;
 }
@@ -181,16 +186,11 @@ async function fetchI66Outside() {
       byGantry[gid] = { rate: amt, end };
     }
   }
-  const ebVals = Object.entries(byGantry)
-    .filter(([id]) => Number(id) >= 401 && Number(id) <= 411)
-    .map(([, v]) => v.rate);
-  const wbVals = Object.entries(byGantry)
-    .filter(([id]) => Number(id) >= 412 && Number(id) <= 425)
-    .map(([, v]) => v.rate);
-
+  // Each gantry charges its own rate, so the full trip is the sum of the ones it passes. This is
+  // the same rule the app uses. With any gantry missing, save nothing instead of a low number.
   return {
-    i66OutEB: byGantry[401]?.rate ?? (ebVals.length ? Math.max(...ebVals) : null),
-    i66OutWB: byGantry[417]?.rate ?? (wbVals.length ? Math.max(...wbVals) : null),
+    i66OutEB: price66Out(401, FULL_TRIP_END.EB, byGantry),
+    i66OutWB: price66Out(417, FULL_TRIP_END.WB, byGantry),
   };
 }
 
